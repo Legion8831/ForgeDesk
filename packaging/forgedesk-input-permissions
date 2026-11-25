@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+if [ "$(id -u)" != 0 ]; then
+    echo "Run: sudo forgedesk-input-permissions enable (or disable)" >&2
+    exit 1
+fi
+case "${1:-}" in
+ enable)
+    install -m 0644 /usr/share/forgedesk/70-forgedesk-input.rules /etc/udev/rules.d/70-forgedesk-input.rules
+    printf '%s\n' uinput > /etc/modules-load.d/forgedesk-uinput.conf
+    modprobe uinput
+    udevadm control --reload-rules
+    udevadm trigger --subsystem-match=misc --sysname-match=uinput
+    echo "Input permissions enabled. Reconnect the keyboard or Naga receiver, then reopen ForgeDesk."
+    ;;
+ disable)
+    rm -f /etc/udev/rules.d/70-forgedesk-input.rules /etc/modules-load.d/forgedesk-uinput.conf
+    udevadm control --reload-rules
+    echo "Optional rules removed. Reboot to revoke any existing session ACLs."
+    ;;
+ *) echo "Usage: forgedesk-input-permissions enable|disable" >&2; exit 2 ;;
+esac

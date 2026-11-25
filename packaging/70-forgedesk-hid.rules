@@ -1,0 +1,3 @@
+# ForgeDesk: active local desktop user, only Apex 5 and original Arctis 7X.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="161c", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="12d7", TAG+="uaccess"

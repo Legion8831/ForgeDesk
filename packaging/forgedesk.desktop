@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ForgeDesk
+Comment=SteelSeries Apex 5 and Arctis 7X controls
+Exec=forgedesk
+Icon=forgedesk
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupNotify=true
+StartupWMClass=forgedesk

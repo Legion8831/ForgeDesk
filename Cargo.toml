@@ -1,0 +1,21 @@
+[package]
+name = "forgedesk"
+version = "0.4.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Linux controls for SteelSeries Apex 5 and Arctis 7X"
+
+[dependencies]
+anyhow = "1"
+eframe = { path = "vendor/eframe", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+hidapi = { version = "2.6.3", default-features = false, features = ["linux-native-basic-udev"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+font8x8 = "0.3"
+evdev = "0.13"
+libc = "0.2"
+
+[profile.release]
+strip = true
+opt-level = 2

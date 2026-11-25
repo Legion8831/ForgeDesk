@@ -1,0 +1,401 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::os::unix::process::CommandExt;
+use std::{
+    fs,
+    io::Read,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const CHANNELS: [&str; 4] = ["game", "chat", "media", "aux"];
+pub const FREQS: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub name: String,
+    pub label: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Stream {
+    pub index: u64,
+    pub name: String,
+    pub binary: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub sinks: Vec<Endpoint>,
+    pub sources: Vec<Endpoint>,
+    pub streams: Vec<Stream>,
+}
+pub fn run(program: &str, args: &[&str]) -> Result<String> {
+    let mut c = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Could not start {program}. Install the runtime dependencies."))?;
+    let mut out = c.stdout.take().unwrap();
+    let mut err = c.stderr.take().unwrap();
+    let a = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let b = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = c.try_wait()? {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = c.kill();
+            let _ = c.wait();
+            bail!("{program} timed out");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = a.join().unwrap_or_default();
+    let stderr = b.join().unwrap_or_default();
+    if !status.success() {
+        bail!("{program}: {}", stderr.trim());
+    }
+    Ok(stdout.trim().to_owned())
+}
+fn pactl(args: &[&str]) -> Result<String> {
+    run("pactl", args)
+}
+fn list(what: &str) -> Result<Vec<Value>> {
+    Ok(serde_json::from_str(&pactl(&[
+        "-f", "json", "list", what,
+    ])?)?)
+}
+fn endpoints(what: &str) -> Result<Vec<Endpoint>> {
+    Ok(list(what)?
+        .iter()
+        .filter_map(|v| {
+            let name = v["name"].as_str()?;
+            if name.starts_with("forgedesk.") || name.ends_with(".monitor") {
+                return None;
+            }
+            Some(Endpoint {
+                name: name.into(),
+                label: v["description"].as_str().unwrap_or(name).into(),
+            })
+        })
+        .collect())
+}
+pub fn snapshot() -> Result<Snapshot> {
+    Ok(Snapshot {
+        sinks: endpoints("sinks")?,
+        sources: endpoints("sources")?,
+        streams: list("sink-inputs")?
+            .iter()
+            .filter_map(|v| {
+                let p = &v["properties"];
+                let name = p["application.name"]
+                    .as_str()
+                    .or(p["media.name"].as_str())
+                    .unwrap_or("Audio stream");
+                if name.contains("Loopback")
+                    || p["media.name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("forgedesk.")
+                {
+                    return None;
+                }
+                Some(Stream {
+                    index: v["index"].as_u64()?,
+                    name: name.into(),
+                    binary: p["application.process.binary"]
+                        .as_str()
+                        .unwrap_or("")
+                        .into(),
+                })
+            })
+            .collect(),
+    })
+}
+pub fn route(index: u64, channel: &str) -> Result<()> {
+    if !CHANNELS.contains(&channel) {
+        bail!("Unknown channel");
+    }
+    pactl(&[
+        "move-sink-input",
+        &index.to_string(),
+        &format!("forgedesk.{channel}"),
+    ])?;
+    Ok(())
+}
+pub fn volume(channel: &str, percent: u32) -> Result<()> {
+    if !CHANNELS.contains(&channel) || percent > 100 {
+        bail!("Invalid channel volume");
+    }
+    pactl(&[
+        "set-sink-volume",
+        &format!("forgedesk.{channel}"),
+        &format!("{percent}%"),
+    ])?;
+    Ok(())
+}
+pub fn mic_volume(source: &str, percent: u32, mute: bool) -> Result<()> {
+    if percent > 100 {
+        bail!("Microphone volume must be 0–100");
+    }
+    let sources = endpoints("sources")?;
+    if source != "forgedesk.mic" && !sources.iter().any(|e| e.name == source) {
+        bail!("Select a connected microphone");
+    }
+    pactl(&["set-source-volume", source, &format!("{percent}%")])?;
+    pactl(&["set-source-mute", source, if mute { "1" } else { "0" }])?;
+    Ok(())
+}
+pub fn config_path() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        })
+        .join("forgedesk")
+}
+pub fn eq_config(target: &str, bands: [f32; 10]) -> Result<String> {
+    if target.is_empty() || target.starts_with("forgedesk.") {
+        bail!("Choose a physical playback device");
+    }
+    if bands.iter().any(|g| !g.is_finite() || g.abs() > 12.) {
+        bail!("EQ gains must be between -12 and +12 dB");
+    }
+    let mut nodes = vec![
+        json!({"type":"builtin","name":"preamp","label":"linear","control":{"Mult":10f32.powf(-bands.iter().filter(|x|**x>0.).sum::<f32>()/20.)}}),
+    ];
+    let mut links = vec![];
+    let mut prev = "preamp".to_owned();
+    for (i, (freq, gain)) in FREQS.iter().zip(bands).enumerate() {
+        let name = format!("eq{i}");
+        nodes.push(json!({"type":"builtin","name":name,"label":"bq_peaking","control":{"Freq":freq,"Q":1.414,"Gain":gain}}));
+        links.push(json!({"output":format!("{prev}:Out"),"input":format!("{name}:In")}));
+        prev = name;
+    }
+    let module = json!({"name":"libpipewire-module-filter-chain","args":{
+      "node.description":"ForgeDesk EQ","media.name":"ForgeDesk EQ",
+      "filter.graph":{"nodes":nodes,"links":links,"inputs":["preamp:In"],"outputs":["eq9:Out"]},
+      "audio.channels":2,"audio.position":["FL","FR"],
+      "capture.props":{"node.name":"forgedesk.eq","media.class":"Audio/Sink","node.description":"ForgeDesk EQ","node.virtual":true},
+      "playback.props":{"node.name":"forgedesk.eq.output","target.object":target,"node.passive":true,"node.dont-reconnect":false}
+    }});
+    Ok(format!("context.properties = {{ log.level = 1 }}\ncontext.spa-libs = {{ audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }}\ncontext.modules = [ {{ name = libpipewire-module-protocol-native }} {{ name = libpipewire-module-client-node }} {{ name = libpipewire-module-adapter }} {module} ]\n"))
+}
+#[derive(Default)]
+pub struct Engine {
+    modules: Vec<u32>,
+    filter: Option<Child>,
+    pub active: bool,
+    pub mic_active: bool,
+    old_default: Option<String>,
+}
+impl Engine {
+    fn load(&mut self, args: &[&str]) -> Result<()> {
+        let id = pactl(args)?.parse::<u32>()?;
+        self.modules.push(id);
+        Ok(())
+    }
+    pub fn start(&mut self, output: &str, bands: [f32; 10]) -> Result<()> {
+        if self.active {
+            bail!("Stop the mixer before changing output or EQ");
+        }
+        if !endpoints("sinks")?.iter().any(|e| e.name == output) {
+            bail!("Select a connected playback device");
+        }
+        if list("sinks")?.iter().any(|v| {
+            v["name"].as_str().is_some_and(|n| {
+                n == "forgedesk.eq" || CHANNELS.iter().any(|ch| n == format!("forgedesk.{ch}"))
+            })
+        }) {
+            bail!("ForgeDesk audio devices already exist. Close the other instance or use Remove leftover audio.");
+        }
+        let dir = config_path();
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("equalizer.conf");
+        fs::write(&path, eq_config(output, bands)?)?;
+        let log = fs::File::create(dir.join("audio.log"))?;
+        let mut command = Command::new("pipewire");
+        command
+            .arg("-c")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log);
+        // Do not leave an EQ child alive if the GUI is killed unexpectedly.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() == 1 {
+                    return Err(std::io::Error::other("Parent exited"));
+                }
+                Ok(())
+            });
+        }
+        self.filter = Some(command.spawn().context("Could not start PipeWire EQ")?);
+        let result = (|| -> Result<()> {
+            let mut ready = false;
+            for _ in 0..40 {
+                if self.filter.as_mut().unwrap().try_wait()?.is_some() {
+                    bail!("EQ process exited. See ~/.config/forgedesk/audio.log");
+                }
+                if list("sinks")?.iter().any(|v| v["name"] == "forgedesk.eq") {
+                    ready = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            if !ready {
+                bail!("EQ sink did not appear; check audio.log");
+            }
+            for name in CHANNELS {
+                self.load(&[
+                    "load-module",
+                    "module-null-sink",
+                    &format!("sink_name=forgedesk.{name}"),
+                    &format!("sink_properties=device.description=ForgeDesk-{}", name),
+                    "rate=48000",
+                    "channels=2",
+                ])?;
+                self.load(&[
+                    "load-module",
+                    "module-loopback",
+                    &format!("source=forgedesk.{name}.monitor"),
+                    "sink=forgedesk.eq",
+                    "latency_msec=30",
+                    "source_dont_move=true",
+                    "sink_dont_move=true",
+                ])?;
+            }
+            self.active = true;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.stop();
+        }
+        result
+    }
+    pub fn default_game(&mut self) -> Result<()> {
+        if !self.active {
+            bail!("Start the mixer first");
+        }
+        if self.old_default.is_none() {
+            self.old_default = Some(pactl(&["get-default-sink"])?);
+        }
+        pactl(&["set-default-sink", "forgedesk.game"])?;
+        Ok(())
+    }
+    pub fn start_mic(&mut self, source: &str, output: &str) -> Result<()> {
+        if self.mic_active {
+            bail!("Microphone filter is already active");
+        }
+        if !endpoints("sources")?.iter().any(|e| e.name == source)
+            || !endpoints("sinks")?.iter().any(|e| e.name == output)
+        {
+            bail!("Select a physical microphone and output");
+        }
+        self.load(&[
+            "load-module",
+            "module-echo-cancel",
+            &format!("source_master={source}"),
+            &format!("sink_master={output}"),
+            "source_name=forgedesk.mic",
+            "sink_name=forgedesk.voice-reference",
+            "aec_method=webrtc",
+            "aec_args=\"webrtc.noise_suppression=true webrtc.gain_control=false\"",
+            "source_properties=device.description=ForgeDesk-Microphone",
+        ])?;
+        self.mic_active = true;
+        Ok(())
+    }
+    pub fn stop(&mut self) -> Result<()> {
+        let mut errors = Vec::new();
+        if let Some(old) = self.old_default.take() {
+            if pactl(&["get-default-sink"])
+                .unwrap_or_default()
+                .starts_with("forgedesk.")
+            {
+                if let Err(e) = pactl(&["set-default-sink", &old]) {
+                    errors.push(e.to_string());
+                }
+            }
+        }
+        // Check ownership before unloading: PipeWire can restart and reuse module IDs.
+        match list("modules") {
+            Ok(current) => {
+                for id in self.modules.drain(..).rev() {
+                    if current.iter().any(|m| {
+                        m["index"].as_u64() == Some(id as u64)
+                            && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
+                    }) {
+                        if let Err(e) = pactl(&["unload-module", &id.to_string()]) {
+                            errors.push(e.to_string());
+                        }
+                    }
+                }
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+        if let Some(mut c) = self.filter.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.active = false;
+        self.mic_active = false;
+        if !errors.is_empty() {
+            bail!("Cleanup: {}", errors.join("; "));
+        }
+        Ok(())
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if self.active || self.mic_active || self.filter.is_some() {
+            let _ = self.stop();
+        }
+    }
+}
+pub fn cleanup_leftovers() -> Result<()> {
+    for m in list("modules")?.iter().rev() {
+        let a = m["argument"].as_str().unwrap_or("");
+        if a.split_whitespace().any(|v| {
+            v.starts_with("sink_name=forgedesk.")
+                || v.starts_with("source=forgedesk.")
+                || v.starts_with("source_name=forgedesk.")
+        }) {
+            if let Some(id) = m["index"].as_u64() {
+                pactl(&["unload-module", &id.to_string()])?;
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_escapes_target() {
+        let c = eq_config("device\"with\"quotes", [0.; 10]).unwrap();
+        assert!(c.contains("device\\\"with\\\"quotes"));
+        assert!(c.contains("eq9:Out"));
+        assert!(eq_config("forgedesk.game", [0.; 10]).is_err());
+    }
+    #[test]
+    fn invalid_gains() {
+        assert!(eq_config("test", [f32::NAN; 10]).is_err());
+        assert!(eq_config("test", [13.; 10]).is_err());
+    }
+}
