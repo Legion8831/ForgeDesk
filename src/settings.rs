@@ -31,7 +31,7 @@ impl Default for Settings {
             brightness: 0.7,
             effect: "Static".into(),
             overrides: vec![],
-            oled_text: "JAMES\nForgeDesk".into(),
+            oled_text: "ForgeDesk\nApex 5".into(),
             oled_path: String::new(),
             oled_mode: "Text".into(),
             sidetone: 6,

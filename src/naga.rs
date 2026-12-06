@@ -70,6 +70,51 @@ fn receiver() -> bool {
                 .starts_with("0003:1532:00B4.")
         })
 }
+fn query_sensor(field: &str, value: u16) -> Result<Sensors> {
+    let out = Command::new("/usr/bin/timeout")
+        .args([
+            "10",
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            include_str!("naga_sensor.py"),
+            field,
+            &value.to_string(),
+        ])
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{}",
+        if out.status.code() == Some(124) {
+            "OpenRazer timed out.".to_owned()
+        } else {
+            String::from_utf8_lossy(&out.stderr).trim().to_string()
+        }
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+pub fn diagnose() -> serde_json::Value {
+    let connected = receiver();
+    if !connected {
+        return serde_json::json!({
+            "connected": false,
+            "usb_id": "1532:00b4"
+        });
+    }
+    match query_sensor("read", 0) {
+        Ok((dpi, poll_rate)) => serde_json::json!({
+            "connected": true,
+            "usb_id": "1532:00b4",
+            "dpi": dpi,
+            "poll_rate": poll_rate
+        }),
+        Err(e) => serde_json::json!({
+            "connected": true,
+            "usb_id": "1532:00b4",
+            "sensor_error": e.to_string()
+        }),
+    }
+}
 pub struct Mouse {
     pub connected: bool,
     grids: [Grid; 2],
@@ -137,30 +182,7 @@ impl Mouse {
         let (tx, rx) = mpsc::channel();
         self.pending = Some((field, value, rx));
         thread::spawn(move || {
-            let result = (|| -> Result<Sensors> {
-                let out = Command::new("/usr/bin/timeout")
-                    .args([
-                        "10",
-                        "/usr/bin/python3",
-                        "-I",
-                        "-c",
-                        include_str!("naga_sensor.py"),
-                        field,
-                        &value.to_string(),
-                    ])
-                    .output()?;
-                anyhow::ensure!(
-                    out.status.success(),
-                    "{}",
-                    if out.status.code() == Some(124) {
-                        "OpenRazer timed out.".to_owned()
-                    } else {
-                        String::from_utf8_lossy(&out.stderr).trim().to_string()
-                    }
-                );
-                Ok(serde_json::from_slice(&out.stdout)?)
-            })();
-            let _ = tx.send(result.map_err(|e| e.to_string()));
+            let _ = tx.send(query_sensor(field, value).map_err(|e| e.to_string()));
         });
     }
     fn save_state(&self, active: bool) -> Result<()> {

@@ -11,7 +11,9 @@ case "${1:-}" in
     modprobe uinput
     udevadm control --reload-rules
     udevadm trigger --subsystem-match=misc --sysname-match=uinput
-    echo "Input permissions enabled. Reconnect the keyboard or Naga receiver, then reopen ForgeDesk."
+    udevadm trigger --subsystem-match=input --attr-match=idVendor=1038 --attr-match=idProduct=161c || true
+    udevadm trigger --subsystem-match=input --attr-match=idVendor=1532 --attr-match=idProduct=00b4 || true
+    echo "Input permissions enabled. If a device was already open, reopen ForgeDesk (or reconnect the receiver)."
     ;;
  disable)
     rm -f /etc/udev/rules.d/70-forgedesk-input.rules /etc/modules-load.d/forgedesk-uinput.conf

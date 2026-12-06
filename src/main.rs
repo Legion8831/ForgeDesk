@@ -11,7 +11,7 @@ mod tray;
 mod worker;
 use eframe::egui::{self, Color32, RichText};
 use settings::Settings;
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 use worker::{Event, Job, Worker};
 
 struct App {
@@ -188,9 +188,11 @@ impl App {
         );
         ui.add_space(12.);
         design::label(ui, "DEVICES", p);
-        self.device_card(ui, true, p);
+        self.device_card(ui, 0, p);
         ui.separator();
-        self.device_card(ui, false, p);
+        self.device_card(ui, 1, p);
+        ui.separator();
+        self.device_card(ui, 2, p);
         ui.separator();
         ui.add_space(10.);
         design::full_card(ui, p, |ui| {
@@ -266,35 +268,40 @@ impl App {
             ui.small("USB detection confirms presence, not write permissions.");
         });
     }
-    fn device_card(&mut self, ui: &mut egui::Ui, keyboard: bool, p: design::Palette) {
-        let connected = if keyboard {
-            self.devices.apex
-        } else {
-            self.devices.arctis
+    fn device_card(&mut self, ui: &mut egui::Ui, device: u8, p: design::Palette) {
+        let (connected, icon, name, sub, page) = match device {
+            0 => (
+                self.devices.apex,
+                1,
+                "Apex 5",
+                "Lighting · OLED · Key bindings",
+                1,
+            ),
+            1 => (
+                self.devices.arctis,
+                2,
+                "Arctis 7X",
+                "Battery · Sidetone · Microphone",
+                2,
+            ),
+            _ => (
+                self.naga.connected,
+                7,
+                "Naga V2 HyperSpeed",
+                "Thumb grid · DPI · Polling rate",
+                7,
+            ),
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(54., 64.), egui::Sense::hover());
-            design::icon(
-                ui.painter(),
-                r.center(),
-                if keyboard { 1 } else { 2 },
-                p.accent,
-                28.,
-            );
+            design::icon(ui.painter(), r.center(), icon, p.accent, 28.);
             ui.vertical(|ui| {
-                ui.strong(if keyboard { "Apex 5" } else { "Arctis 7X" });
-                ui.label(
-                    RichText::new(if keyboard {
-                        "Lighting · OLED · Key bindings"
-                    } else {
-                        "Battery · Sidetone · Microphone"
-                    })
-                    .color(p.muted),
-                );
+                ui.strong(name);
+                ui.label(RichText::new(sub).color(p.muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Open controls").clicked() {
-                    self.page = if keyboard { 1 } else { 2 };
+                    self.page = page;
                 }
                 design::pill(
                     ui,
@@ -391,7 +398,7 @@ impl App {
                         .selected_text(hid_label(self.rgb_usage))
                         .show_ui(ui, |ui| {
                             for (name, code) in led_keys() {
-                                ui.selectable_value(&mut self.rgb_usage, code, name);
+                                ui.selectable_value(&mut self.rgb_usage, *code, name);
                             }
                         });
                     ui.color_edit_button_srgb(&mut self.rgb_color);
@@ -967,79 +974,82 @@ fn choose_endpoint(
             });
     });
 }
-fn led_keys() -> Vec<(String, u8)> {
-    let mut result: Vec<_> = (b'A'..=b'Z')
-        .enumerate()
-        .map(|(i, c)| ((c as char).to_string(), 4 + i as u8))
-        .collect();
-    for (i, c) in "1234567890".chars().enumerate() {
-        result.push((c.to_string(), 0x1e + i as u8));
-    }
-    for i in 0..12 {
-        result.push((format!("F{}", i + 1), 0x3a + i));
-    }
-    for (name, id) in [
-        ("Enter", 0x28),
-        ("Escape", 0x29),
-        ("Backspace", 0x2a),
-        ("Tab", 0x2b),
-        ("Space", 0x2c),
-        ("Minus", 0x2d),
-        ("Equals", 0x2e),
-        ("Left bracket", 0x2f),
-        ("Right bracket", 0x30),
-        ("Backslash", 0x31),
-        ("ISO hash", 0x32),
-        ("Semicolon", 0x33),
-        ("Quote", 0x34),
-        ("Grave", 0x35),
-        ("Comma", 0x36),
-        ("Period", 0x37),
-        ("Slash", 0x38),
-        ("Caps Lock", 0x39),
-        ("Print Screen", 0x46),
-        ("Scroll Lock", 0x47),
-        ("Pause", 0x48),
-        ("Insert", 0x49),
-        ("Home", 0x4a),
-        ("Page Up", 0x4b),
-        ("Delete", 0x4c),
-        ("End", 0x4d),
-        ("Page Down", 0x4e),
-        ("Right", 0x4f),
-        ("Left", 0x50),
-        ("Down", 0x51),
-        ("Up", 0x52),
-        ("Num Lock", 0x53),
-        ("Keypad /", 0x54),
-        ("Keypad *", 0x55),
-        ("Keypad -", 0x56),
-        ("Keypad +", 0x57),
-        ("Keypad Enter", 0x58),
-        ("Keypad 1", 0x59),
-        ("Keypad 2", 0x5a),
-        ("Keypad 3", 0x5b),
-        ("Keypad 4", 0x5c),
-        ("Keypad 5", 0x5d),
-        ("Keypad 6", 0x5e),
-        ("Keypad 7", 0x5f),
-        ("Keypad 8", 0x60),
-        ("Keypad 9", 0x61),
-        ("Keypad 0", 0x62),
-        ("Keypad period", 0x63),
-        ("ISO backslash", 0x64),
-        ("Left Ctrl", 0xe0),
-        ("Left Shift", 0xe1),
-        ("Left Alt", 0xe2),
-        ("Left Super", 0xe3),
-        ("Right Ctrl", 0xe4),
-        ("Right Shift", 0xe5),
-        ("Right Alt", 0xe6),
-        ("Right Super", 0xe7),
-    ] {
-        result.push((name.into(), id));
-    }
-    result
+fn led_keys() -> &'static [(String, u8)] {
+    static KEYS: OnceLock<Vec<(String, u8)>> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        let mut result: Vec<_> = (b'A'..=b'Z')
+            .enumerate()
+            .map(|(i, c)| ((c as char).to_string(), 4 + i as u8))
+            .collect();
+        for (i, c) in "1234567890".chars().enumerate() {
+            result.push((c.to_string(), 0x1e + i as u8));
+        }
+        for i in 0..12 {
+            result.push((format!("F{}", i + 1), 0x3a + i));
+        }
+        for (name, id) in [
+            ("Enter", 0x28),
+            ("Escape", 0x29),
+            ("Backspace", 0x2a),
+            ("Tab", 0x2b),
+            ("Space", 0x2c),
+            ("Minus", 0x2d),
+            ("Equals", 0x2e),
+            ("Left bracket", 0x2f),
+            ("Right bracket", 0x30),
+            ("Backslash", 0x31),
+            ("ISO hash", 0x32),
+            ("Semicolon", 0x33),
+            ("Quote", 0x34),
+            ("Grave", 0x35),
+            ("Comma", 0x36),
+            ("Period", 0x37),
+            ("Slash", 0x38),
+            ("Caps Lock", 0x39),
+            ("Print Screen", 0x46),
+            ("Scroll Lock", 0x47),
+            ("Pause", 0x48),
+            ("Insert", 0x49),
+            ("Home", 0x4a),
+            ("Page Up", 0x4b),
+            ("Delete", 0x4c),
+            ("End", 0x4d),
+            ("Page Down", 0x4e),
+            ("Right", 0x4f),
+            ("Left", 0x50),
+            ("Down", 0x51),
+            ("Up", 0x52),
+            ("Num Lock", 0x53),
+            ("Keypad /", 0x54),
+            ("Keypad *", 0x55),
+            ("Keypad -", 0x56),
+            ("Keypad +", 0x57),
+            ("Keypad Enter", 0x58),
+            ("Keypad 1", 0x59),
+            ("Keypad 2", 0x5a),
+            ("Keypad 3", 0x5b),
+            ("Keypad 4", 0x5c),
+            ("Keypad 5", 0x5d),
+            ("Keypad 6", 0x5e),
+            ("Keypad 7", 0x5f),
+            ("Keypad 8", 0x60),
+            ("Keypad 9", 0x61),
+            ("Keypad 0", 0x62),
+            ("Keypad period", 0x63),
+            ("ISO backslash", 0x64),
+            ("Left Ctrl", 0xe0),
+            ("Left Shift", 0xe1),
+            ("Left Alt", 0xe2),
+            ("Left Super", 0xe3),
+            ("Right Ctrl", 0xe4),
+            ("Right Shift", 0xe5),
+            ("Right Alt", 0xe6),
+            ("Right Super", 0xe7),
+        ] {
+            result.push((name.into(), id));
+        }
+        result
+    })
 }
 fn hid_label(code: u8) -> String {
     led_keys()
@@ -1088,6 +1098,7 @@ impl eframe::App for App {
                     (0, 0, "Workspace"),
                     (1, 1, "Apex 5"),
                     (2, 2, "Arctis 7X"),
+                    (7, 7, "Naga V2"),
                     (3, 3, "Audio"),
                 ] {
                     let (r, response) =
@@ -1142,20 +1153,20 @@ impl eframe::App for App {
                 ui.add_space(18.);
                 design::label(ui, "WORKSPACE", p);
                 ui.add_space(5.);
-                for (i, name) in [
-                    "Overview",
-                    "Keyboard",
-                    "Headset",
-                    "Audio mixer",
-                    "Keys & macros",
-                    "Profiles & setup",
-                    "Appearance",
-                    "Naga mouse",
+                for (pos, &(page, name)) in [
+                    (0, "Overview"),
+                    (1, "Keyboard"),
+                    (2, "Headset"),
+                    (7, "Naga mouse"),
+                    (3, "Audio mixer"),
+                    (4, "Keys & macros"),
+                    (5, "Profiles & setup"),
+                    (6, "Appearance"),
                 ]
                 .iter()
                 .enumerate()
                 {
-                    if i == 5 {
+                    if pos == 6 {
                         ui.add_space(20.);
                         design::label(ui, "PERSONAL", p);
                         ui.add_space(4.);
@@ -1164,7 +1175,7 @@ impl eframe::App for App {
                         egui::vec2(ui.available_width(), 34.),
                         egui::Sense::click(),
                     );
-                    let selected = self.page == i;
+                    let selected = self.page == page;
                     if selected || response.hovered() {
                         ui.painter().rect_filled(
                             r,
@@ -1190,7 +1201,7 @@ impl eframe::App for App {
                     design::icon(
                         ui.painter(),
                         egui::pos2(r.left() + 20., r.center().y),
-                        i,
+                        page,
                         color,
                         19.,
                     );
@@ -1206,7 +1217,7 @@ impl eframe::App for App {
                         color,
                     );
                     if response.clicked() {
-                        self.page = i;
+                        self.page = page;
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -1321,6 +1332,14 @@ impl eframe::App for App {
                         .color(p.muted),
                     );
                     ui.label(
+                        RichText::new(if self.naga.connected {
+                            "Naga V2 connected"
+                        } else {
+                            "Naga V2 offline"
+                        })
+                        .color(p.muted),
+                    );
+                    ui.label(
                         RichText::new(if self.mixer {
                             "Audio mixer running"
                         } else {
@@ -1385,7 +1404,7 @@ impl eframe::App for App {
 }
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--diagnose") {
-        let report = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"devices":hardware::discover().map(|v|serde_json::to_value(v).unwrap()).unwrap_or_else(|e|serde_json::json!({"error":e.to_string()})),"audio":audio::snapshot().map(|v|serde_json::to_value(v).unwrap()).unwrap_or_else(|e|serde_json::json!({"error":e.to_string()})),"pipewire":audio::run("pipewire",&["--version"]).unwrap_or_else(|e|e.to_string()),"session":std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),"os":std::fs::read_to_string("/etc/os-release").unwrap_or_default()});
+        let report = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"devices":hardware::discover().map(|v|serde_json::to_value(v).unwrap()).unwrap_or_else(|e|serde_json::json!({"error":e.to_string()})),"naga":naga::diagnose(),"audio":audio::snapshot().map(|v|serde_json::to_value(v).unwrap()).unwrap_or_else(|e|serde_json::json!({"error":e.to_string()})),"pipewire":audio::run("pipewire",&["--version"]).unwrap_or_else(|e|e.to_string()),"session":std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),"os":std::fs::read_to_string("/etc/os-release").unwrap_or_default()});
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
         return Ok(());
     }

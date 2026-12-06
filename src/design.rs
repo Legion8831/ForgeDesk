@@ -1,6 +1,7 @@
 use crate::settings::Settings;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Color32,
@@ -270,6 +271,16 @@ pub fn icon(painter: &egui::Painter, center: egui::Pos2, kind: usize, color: Col
             painter.line_segment([point(-5., -2.), point(5., -2.)], stroke);
             painter.line_segment([point(-5., 2.), point(2., 2.)], stroke);
         }
+        7 => {
+            painter.rect_stroke(
+                rect(-6., -8., 12., 16.),
+                6. * s,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([point(0., -5.), point(0., -1.)], stroke);
+            painter.line_segment([point(-6., -2.), point(6., -2.)], stroke);
+        }
         _ => {
             painter.circle_stroke(center, 7. * s, stroke);
             painter.circle_filled(point(-2., -2.), 2. * s, color);
@@ -332,8 +343,10 @@ pub struct Keycap {
     pub y: f32,
     pub w: f32,
 }
-pub fn layout() -> Vec<Keycap> {
-    let mut all = vec![];
+pub fn layout() -> &'static [Keycap] {
+    static LAYOUT: OnceLock<Vec<Keycap>> = OnceLock::new();
+    LAYOUT.get_or_init(|| {
+        let mut all = vec![];
     let mut row = |y: f32, keys: Vec<(&str, u8, f32)>| {
         let mut x = 0.;
         for (label, usage, w) in keys {
@@ -492,7 +505,8 @@ pub fn layout() -> Vec<Keycap> {
             }
         }
     }
-    all
+        all
+    })
 }
 pub fn apply_preset(settings: &mut Settings, preset: Preset) {
     settings.color = preset.colors[0];
