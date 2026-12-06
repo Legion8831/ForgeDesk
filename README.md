@@ -1,9 +1,15 @@
-# ForgeDesk 0.4.1 (alpha)
+# ForgeDesk 0.4.2 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.2
+
+- **Performance & HID reliability:** Cached OLED previews as a GPU texture instead of decoding images every frame, serialized OLED/RGB onto a single persistent Apex 5 HID handle, replaced per-second `date` spawns with in-process `localtime_r`, eliminated Rainbow's initial-frame flash, and validated padded 31-byte Arctis 7X battery packets.
+- **Audio & session fixes:** Changed EQ preamp headroom to peak boost instead of summing all bands, separated **Stop voice filter** (`Job::StopMic`) from mixer teardown, ordered startup replay retries so `StartAudio`/`Mic` run before dependent jobs, validated saved route channels, and resolved autostart `Exec=` from the current binary path.
+- **Keys, Naga & tray polish:** Tracked macro keys and `SYN_DROPPED` resyncs in `evdev`, persisted/restored active Naga thumb-grid remaps with DPI quantization tolerance, integrated Naga into Overview, left rail, Desk status, and `--diagnose`, woke minimized windows on tray signals, and polled background events while hidden in the tray.
 
 ## Naga V2 HyperSpeed
 
@@ -71,7 +77,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.1_amd64.deb
+sudo apt install ./forgedesk_0.4.2_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis
