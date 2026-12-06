@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use font8x8::UnicodeFonts;
 use hidapi::{HidApi, HidDevice};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 pub const VENDOR: u16 = 0x1038;
 pub const APEX: u16 = 0x161c;
@@ -52,9 +53,6 @@ pub fn oled_packet(pixels: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(p)
 }
-pub fn oled(pixels: &[u8]) -> Result<()> {
-    feature(&open(APEX, 1)?, &oled_packet(pixels)?)
-}
 pub fn text_pixels(text: &str) -> Vec<u8> {
     let mut pixels = vec![0; 5120];
     for (row, line) in text.lines().take(4).enumerate() {
@@ -81,24 +79,67 @@ pub fn image_pixels(path: &str) -> Result<Vec<u8>> {
         .to_luma8()
         .into_raw())
 }
+pub fn local_clock_text() -> String {
+    unsafe {
+        let mut now: libc::time_t = 0;
+        libc::time(&mut now);
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return String::new();
+        }
+        let mut buf = [0u8; 64];
+        let fmt = c"%H:%M:%S\n%a %d %b";
+        let len = libc::strftime(
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            fmt.as_ptr(),
+            &tm,
+        );
+        String::from_utf8_lossy(&buf[..len]).into_owned()
+    }
+}
+const RGB_KEYS: [u8; 112] = {
+    let mut keys = [0u8; 112];
+    let mut idx = 0;
+    let mut k = 4u8;
+    while k <= 0x64 {
+        keys[idx] = k;
+        idx += 1;
+        k += 1;
+    }
+    let mut k = 0x87u8;
+    while k <= 0x8b {
+        keys[idx] = k;
+        idx += 1;
+        k += 1;
+    }
+    let mut k = 0xe0u8;
+    while k <= 0xe7 {
+        keys[idx] = k;
+        idx += 1;
+        k += 1;
+    }
+    keys[idx] = 0xf0;
+    keys[idx + 1] = 0xfb;
+    keys
+};
 pub fn rgb_packet(color: [u8; 3], brightness: f32, overrides: &[(u8, [u8; 3])]) -> Vec<u8> {
     // USB HID keyboard usages. The Apex legacy report accepts usage/R/G/B tuples.
-    let mut keys: Vec<u8> = (4..=0x64).collect();
-    keys.extend(0x87..=0x8b);
-    keys.extend(0xe0..=0xe7);
-    keys.extend([0xf0, 0xfb]);
+    let mut table = [None; 256];
+    for &(id, c) in overrides {
+        if table[id as usize].is_none() {
+            table[id as usize] = Some(c);
+        }
+    }
+    let scale = brightness.clamp(0., 1.);
     let mut p = vec![0; 643];
     p[1] = 0x3a;
-    p[2] = keys.len() as u8;
-    for (i, k) in keys.iter().enumerate() {
-        let c = overrides
-            .iter()
-            .find(|(id, _)| id == k)
-            .map(|(_, c)| *c)
-            .unwrap_or(color);
-        p[3 + 4 * i] = *k;
+    p[2] = RGB_KEYS.len() as u8;
+    for (i, &k) in RGB_KEYS.iter().enumerate() {
+        let c = table[k as usize].unwrap_or(color);
+        p[3 + 4 * i] = k;
         for j in 0..3 {
-            p[4 + 4 * i + j] = (c[j] as f32 * brightness.clamp(0., 1.)).round() as u8;
+            p[4 + 4 * i + j] = (c[j] as f32 * scale).round() as u8;
         }
     }
     p
@@ -115,6 +156,9 @@ impl RgbDevice {
         overrides: &[(u8, [u8; 3])],
     ) -> Result<()> {
         feature(&self.0, &rgb_packet(color, brightness, overrides))
+    }
+    pub fn oled(&self, pixels: &[u8]) -> Result<()> {
+        feature(&self.0, &oled_packet(pixels)?)
     }
 }
 pub fn onboard() -> Result<()> {
@@ -160,13 +204,33 @@ pub fn sleep(minutes: u8) -> Result<()> {
 }
 pub fn battery() -> Result<String> {
     let d = open(ARCTIS, 3)?;
-    d.write(&[6, 0x12])?;
-    let mut p = [0; 8];
-    let n = d.read_timeout(&mut p, 1000)?;
-    parse_battery(&p[..n])
+    let mut req = [0u8; 31];
+    req[0] = 6;
+    req[1] = 0x12;
+    if d.write(&req)? != req.len() {
+        bail!("Incomplete battery query");
+    }
+    let deadline = Instant::now() + Duration::from_millis(1000);
+    let mut p = [0u8; 31];
+    loop {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        if remaining == 0 {
+            bail!("Headset battery query timed out");
+        }
+        let n = d.read_timeout(&mut p, remaining)?;
+        if n == 0 {
+            bail!("Headset did not return a battery response");
+        }
+        if n >= 2 && p[0] == 6 && p[1] == 0x12 {
+            return parse_battery(&p[..n]);
+        }
+    }
 }
 pub fn parse_battery(p: &[u8]) -> Result<String> {
-    if p.len() < 4 {
+    if p.len() < 4 || p[0] != 6 || p[1] != 0x12 {
         bail!("Headset did not return a complete battery response");
     }
     if p[2] == 1 {
@@ -203,7 +267,16 @@ mod tests {
     #[test]
     fn battery_invalid() {
         assert!(parse_battery(&[0, 0]).is_err());
+        assert!(parse_battery(&[1, 2, 0, 50]).is_err());
         assert!(parse_battery(&[6, 0x12, 0, 101]).is_err());
         assert!(parse_battery(&[6, 0x12, 1, 0]).unwrap().contains("off"));
+        assert_eq!(parse_battery(&[6, 0x12, 0, 82]).unwrap(), "82%");
+    }
+    #[test]
+    fn clock_format() {
+        let text = local_clock_text();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), 8);
     }
 }

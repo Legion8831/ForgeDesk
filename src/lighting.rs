@@ -6,6 +6,7 @@ use std::{
 };
 pub enum Command {
     Apply(Box<Settings>),
+    Oled(Vec<u8>, mpsc::Sender<Result<(), String>>),
     Restore,
     Quit,
 }
@@ -16,6 +17,18 @@ pub struct Lighting {
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 pub fn breathe(seconds: f32) -> f32 {
     0.15 + 0.85 * (seconds.cos() + 1.) * 0.5
+}
+fn frame_color(s: &Settings, seconds: f32) -> ([u8; 3], f32) {
+    if s.effect == "Breathe" {
+        (s.color, s.brightness * breathe(seconds))
+    } else if s.effect == "Rainbow" {
+        (
+            eframe::egui::ecolor::Hsva::new((seconds * 0.12).fract(), 1., 1., 1.).to_srgb(),
+            s.brightness,
+        )
+    } else {
+        (s.color, s.brightness)
+    }
 }
 fn next_deadline(previous: Instant, now: Instant) -> Instant {
     let next = previous + FRAME;
@@ -54,6 +67,7 @@ impl Lighting {
                     }
                     Ok(Command::Apply(s)) => {
                         active = None;
+                        let (color, brightness) = frame_color(&s, 0.0);
                         let result = (|| -> anyhow::Result<()> {
                             s.validate()?;
                             if device.is_none() {
@@ -62,7 +76,7 @@ impl Lighting {
                             device
                                 .as_ref()
                                 .unwrap()
-                                .write(s.color, s.brightness, &s.overrides)?;
+                                .write(color, brightness, &s.overrides)?;
                             Ok(())
                         })();
                         match result {
@@ -71,8 +85,6 @@ impl Lighting {
                                 next = epoch + FRAME;
                                 if s.effect != "Static" {
                                     active = Some(*s);
-                                } else {
-                                    device = None;
                                 }
                                 let _ =
                                     events.send(Event::Status("Lighting applied.".into(), false));
@@ -84,26 +96,34 @@ impl Lighting {
                             }
                         }
                     }
+                    Ok(Command::Oled(pixels, reply)) => {
+                        let result = (|| -> anyhow::Result<()> {
+                            if device.is_none() {
+                                device = Some(hardware::RgbDevice::open()?);
+                            }
+                            device.as_ref().unwrap().oled(&pixels)
+                        })();
+                        if result.is_err() {
+                            device = None;
+                        }
+                        let _ = reply.send(result.map_err(|e| format!("{e:#}")));
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
                 if let Some(s) = &active {
                     if Instant::now() >= next {
                         let t = epoch.elapsed().as_secs_f32();
-                        let (color, brightness) = if s.effect == "Breathe" {
-                            (s.color, s.brightness * breathe(t))
-                        } else {
-                            (
-                                eframe::egui::ecolor::Hsva::new((t * 0.12).fract(), 1., 1., 1.)
-                                    .to_srgb(),
-                                s.brightness,
-                            )
-                        };
-                        if let Err(e) =
+                        let (color, brightness) = frame_color(s, t);
+                        let result = (|| -> anyhow::Result<()> {
+                            if device.is_none() {
+                                device = Some(hardware::RgbDevice::open()?);
+                            }
                             device
                                 .as_ref()
                                 .unwrap()
                                 .write(color, brightness, &s.overrides)
-                        {
+                        })();
+                        if let Err(e) = result {
                             active = None;
                             device = None;
                             let _ = events.send(Event::Status(
@@ -155,5 +175,14 @@ mod tests {
         assert_eq!(next_deadline(start, start), start + FRAME);
         let delayed = start + Duration::from_millis(500);
         assert_eq!(next_deadline(start, delayed), delayed + FRAME);
+    }
+    #[test]
+    fn rainbow_initial_frame_matches_hue_zero() {
+        let mut s = Settings::default();
+        s.effect = "Rainbow".into();
+        s.color = [0, 0, 255];
+        let (c0, b0) = frame_color(&s, 0.0);
+        assert_eq!(c0, [255, 0, 0]);
+        assert!((b0 - s.brightness).abs() < 1e-6);
     }
 }

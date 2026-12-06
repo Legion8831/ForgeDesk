@@ -25,13 +25,17 @@ try:
     if field == "dpi":
         value = int(sys.argv[2])
         mouse.dpi = (value, value)
-        if tuple(mouse.dpi) != (value, value):
-            raise ValueError("DPI read-back did not match.")
+        actual = tuple(mouse.dpi)
+        if len(actual) < 2 or not all(isinstance(v, int) and v > 0 for v in actual[:2]):
+            raise ValueError("DPI read-back returned an invalid value.")
+        if abs(actual[0] - value) > 100:
+            raise ValueError(f"DPI write was not applied (device reports {actual[0]}).")
     elif field == "rate":
         value = int(sys.argv[2])
         mouse.poll_rate = value
-        if mouse.poll_rate != value:
-            raise ValueError("Polling rate read-back did not match.")
+        actual = mouse.poll_rate
+        if actual != value:
+            raise ValueError(f"Polling rate read-back did not match (device reports {actual} Hz).")
     def read(name):
         try:
             return getattr(mouse, name)

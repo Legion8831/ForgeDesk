@@ -276,9 +276,14 @@ impl Runner {
             let mut emitted = BTreeSet::new();
             let result = (|| -> Result<()> {
                 while !flag.load(Ordering::Relaxed) {
+                    let mut resync = false;
                     match dev.fetch_events() {
                         Ok(events) => {
                             for e in events {
+                                if e.event_type() == EventType::SYNCHRONIZATION && e.code() == 1 {
+                                    resync = true;
+                                    break;
+                                }
                                 if e.event_type() != EventType::KEY {
                                     continue;
                                 }
@@ -300,6 +305,9 @@ impl Runner {
                                     if p.macro_mode {
                                         if value == 1 {
                                             for chord in &p.chords {
+                                                if flag.load(Ordering::Relaxed) {
+                                                    break;
+                                                }
                                                 // Do not release keys that were already held before the macro.
                                                 let fresh: Vec<_> = chord
                                                     .iter()
@@ -312,6 +320,7 @@ impl Runner {
                                                         *c,
                                                         1,
                                                     )])?;
+                                                    emitted.insert(*c);
                                                 }
                                                 thread::sleep(Duration::from_millis(20));
                                                 for c in fresh.iter().rev() {
@@ -320,8 +329,11 @@ impl Runner {
                                                         *c,
                                                         0,
                                                     )])?;
+                                                    emitted.remove(c);
                                                 }
-                                                thread::sleep(Duration::from_millis(20));
+                                                if !flag.load(Ordering::Relaxed) {
+                                                    thread::sleep(Duration::from_millis(20));
+                                                }
                                             }
                                         }
                                     } else {
@@ -351,6 +363,15 @@ impl Runner {
                         }
                         Err(e) => return Err(e.into()),
                     }
+                    if resync {
+                        physical.clear();
+                        if let Ok(state) = dev.get_key_state() {
+                            for k in state.iter() {
+                                physical.insert(k.code());
+                            }
+                        }
+                        reconcile(&physical, &parsed, &mut emitted, &mut virt, 0, 0)?;
+                    }
                 }
                 Ok(())
             })();
@@ -359,9 +380,14 @@ impl Runner {
             }
             let _ = dev.ungrab();
             flag.store(true, Ordering::Relaxed);
+            let label = if naga {
+                "Naga thumb-grid mappings"
+            } else {
+                "Keyboard mappings"
+            };
             let _ = tx.send(match result {
-                Ok(()) => "Keyboard mappings stopped; normal input restored.".into(),
-                Err(e) => format!("Keyboard mappings stopped: {e}"),
+                Ok(()) => format!("{label} stopped; normal input restored."),
+                Err(e) => format!("{label} stopped: {e}"),
             });
         });
         Ok(Self {

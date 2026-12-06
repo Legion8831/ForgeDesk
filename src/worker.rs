@@ -28,6 +28,7 @@ pub enum Job {
     Route(u64, String),
     Rules(Vec<(String, String)>),
     Mic(Settings),
+    StopMic,
     MicVolume(Settings, bool),
     StartKeys(Settings),
     StopKeys,
@@ -45,6 +46,44 @@ pub struct Worker {
     pub tx: mpsc::Sender<Job>,
     pub rx: mpsc::Receiver<Event>,
     join: Option<thread::JoinHandle<()>>,
+}
+fn send_oled(lighting: &crate::lighting::Lighting, pixels: Vec<u8>) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    lighting
+        .tx
+        .send(crate::lighting::Command::Oled(pixels, tx))
+        .map_err(|_| anyhow::anyhow!("Lighting worker stopped"))?;
+    match rx.recv() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => anyhow::bail!("{e}"),
+        Err(_) => anyhow::bail!("OLED write cancelled"),
+    }
+}
+fn next_pending_index(pending: &[(Instant, Job, u8)], now: Instant) -> Option<usize> {
+    let mixer_waiting = pending.iter().any(|(_, j, _)| matches!(j, Job::StartAudio(_)));
+    let mic_waiting = pending.iter().any(|(_, j, _)| matches!(j, Job::Mic(_)));
+    pending
+        .iter()
+        .enumerate()
+        .filter(|(_, (at, job, _))| {
+            if *at > now {
+                return false;
+            }
+            if mixer_waiting
+                && matches!(
+                    job,
+                    Job::Volumes(_) | Job::DefaultGame | Job::Rules(_)
+                )
+            {
+                return false;
+            }
+            if mic_waiting && matches!(job, Job::MicVolume(_, true)) {
+                return false;
+            }
+            true
+        })
+        .min_by_key(|(_, (_, job, _))| crate::session::category(job).unwrap_or("99"))
+        .map(|(i, _)| i)
 }
 impl Worker {
     pub fn new() -> Self {
@@ -65,8 +104,7 @@ impl Worker {
                 let received = rx.recv_timeout(Duration::from_millis(25));
                 let received = match received {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Some(i) = pending.iter().position(|(at, _, _)| *at <= Instant::now())
-                        {
+                        if let Some(i) = next_pending_index(&pending, Instant::now()) {
                             let (_, job, tries) = pending.remove(i);
                             Ok(Job::Replay(Box::new(job), tries))
                         } else {
@@ -93,6 +131,10 @@ impl Worker {
                                                 | Job::Mic(_)
                                                 | Job::MicVolume(_, _)
                                         )
+                                    });
+                                } else if matches!(job, Job::StopMic) {
+                                    pending.retain(|(_, old, _)| {
+                                        !matches!(old, Job::Mic(_) | Job::MicVolume(_, true))
                                     });
                                 }
                                 if let Some(key) = crate::session::category(&job) {
@@ -133,7 +175,7 @@ impl Worker {
                                     {
                                         let mut clip =
                                             crate::animation::Animation::load(&s.oled_path)?;
-                                        hardware::oled(clip.frame())?;
+                                        send_oled(&lighting, clip.frame().to_vec())?;
                                         clip.schedule();
                                         animation = Some(clip);
                                         clock = false;
@@ -142,14 +184,11 @@ impl Worker {
                                     let p = if s.oled_mode == "Image" {
                                         hardware::image_pixels(&s.oled_path)?
                                     } else if s.oled_mode == "Clock" {
-                                        hardware::text_pixels(&audio::run(
-                                            "date",
-                                            &["+%H:%M:%S\n%a %d %b"],
-                                        )?)
+                                        hardware::text_pixels(&hardware::local_clock_text())
                                     } else {
                                         hardware::text_pixels(&s.oled_text)
                                     };
-                                    hardware::oled(&p)?;
+                                    send_oled(&lighting, p)?;
                                     animation = None;
                                     clock = s.oled_mode == "Clock";
                                     Ok("OLED updated.".into())
@@ -201,6 +240,10 @@ impl Worker {
                                 Job::Mic(s) => {
                                     engine.start_mic(&s.source, &s.output)?;
                                     Ok("Voice processing active. Select ForgeDesk-Microphone in Discord or your game.".into())
+                                }
+                                Job::StopMic => {
+                                    engine.stop_mic()?;
+                                    Ok("Voice processing stopped.".into())
                                 }
                                 Job::MicVolume(s, processed) => {
                                     audio::mic_volume(
@@ -262,7 +305,7 @@ impl Worker {
                 }
                 if let Some(clip) = &mut animation {
                     if clip.advance() {
-                        if let Err(e) = hardware::oled(clip.frame()) {
+                        if let Err(e) = send_oled(&lighting, clip.frame().to_vec()) {
                             animation = None;
                             let _ = et
                                 .send(Event::Status(format!("OLED animation stopped: {e}"), true));
@@ -271,9 +314,8 @@ impl Worker {
                 }
                 if clock && oled_last.elapsed() > Duration::from_secs(1) {
                     oled_last = Instant::now();
-                    let r = audio::run("date", &["+%H:%M:%S\n%a %d %b"])
-                        .and_then(|s| hardware::oled(&hardware::text_pixels(&s)));
-                    if let Err(e) = r {
+                    let pixels = hardware::text_pixels(&hardware::local_clock_text());
+                    if let Err(e) = send_oled(&lighting, pixels) {
                         clock = false;
                         let _ = et.send(Event::Status(format!("Clock stopped: {e}"), true));
                     }
@@ -340,4 +382,25 @@ pub fn set_volumes(s: &Settings) -> Result<()> {
         )?;
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pending_respects_mixer_and_category_order() {
+        let now = Instant::now();
+        let s = Settings::default();
+        let pending = vec![
+            (now, Job::DefaultGame, 5),
+            (now, Job::Volumes(s.clone()), 5),
+            (now + Duration::from_secs(1), Job::StartAudio(s.clone()), 5),
+        ];
+        // Dependent jobs wait while StartAudio is still pending.
+        assert_eq!(next_pending_index(&pending, now), None);
+        // Once StartAudio is due, it runs before Volumes/DefaultGame.
+        assert_eq!(
+            next_pending_index(&pending, now + Duration::from_secs(1)),
+            Some(2)
+        );
+    }
 }

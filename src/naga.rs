@@ -1,6 +1,7 @@
 use crate::keys::{Binding, Runner, NAMES};
 use anyhow::{Context, Result};
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, process::Command, sync::mpsc, thread};
 
 const ROW: [&str; 12] = [
@@ -8,6 +9,35 @@ const ROW: [&str; 12] = [
 ];
 type Grid = [String; 12];
 type Sensors = (Option<[u16; 2]>, Option<u16>);
+#[derive(Serialize, Deserialize)]
+struct SavedNaga {
+    grids: [Grid; 2],
+    #[serde(default)]
+    profile: usize,
+    #[serde(default)]
+    active: bool,
+}
+impl Default for SavedNaga {
+    fn default() -> Self {
+        Self {
+            grids: std::array::from_fn(|_| ROW.map(str::to_owned)),
+            profile: 0,
+            active: false,
+        }
+    }
+}
+fn parse_saved(bytes: &[u8]) -> Result<SavedNaga> {
+    if let Ok(mut s) = serde_json::from_slice::<SavedNaga>(bytes) {
+        s.profile = s.profile.min(1);
+        return Ok(s);
+    }
+    let grids: [Grid; 2] = serde_json::from_slice(bytes)?;
+    Ok(SavedNaga {
+        grids,
+        profile: 0,
+        active: false,
+    })
+}
 fn label(s: &str) -> &str {
     match s {
         "MINUS" => "-",
@@ -46,22 +76,27 @@ pub struct Mouse {
     profile: usize,
     selected: usize,
     runner: Option<Runner>,
+    active_bindings: Option<Vec<Binding>>,
     status: String,
     sensor_status: String,
     sensors: Sensors,
     dpi: u16,
     rate: u16,
-    pending: Option<mpsc::Receiver<Result<Sensors, String>>>,
+    pending: Option<(&'static str, u16, mpsc::Receiver<Result<Sensors, String>>)>,
 }
 impl Mouse {
-    pub fn new() -> Self {
-        let saved = fs::read(path()).and_then(|v| Ok(serde_json::from_slice(&v)?));
+    pub fn new(screenshot: bool) -> Self {
+        let saved = fs::read(path())
+            .ok()
+            .and_then(|v| parse_saved(&v).ok())
+            .unwrap_or_default();
         let mut mouse = Self {
             connected: false,
-            grids: saved.unwrap_or_else(|_| std::array::from_fn(|_| ROW.map(str::to_owned))),
-            profile: 0,
+            grids: saved.grids,
+            profile: saved.profile,
             selected: 0,
             runner: None,
+            active_bindings: None,
             status: String::new(),
             sensor_status: String::new(),
             sensors: (None, None),
@@ -69,7 +104,24 @@ impl Mouse {
             rate: 1000,
             pending: None,
         };
-        mouse.refresh();
+        if !screenshot {
+            mouse.refresh();
+            if saved.active && mouse.connected {
+                let changes = bindings(&mouse.grids[mouse.profile]);
+                if !changes.is_empty() {
+                    match Runner::start_for(&changes, true) {
+                        Ok(runner) => {
+                            mouse.runner = Some(runner);
+                            mouse.active_bindings = Some(changes);
+                            mouse.status = "Custom mappings restored.".into();
+                        }
+                        Err(e) => {
+                            mouse.status = format!("Could not restore thumb grid: {e:#}");
+                        }
+                    }
+                }
+            }
+        }
         mouse
     }
     pub fn refresh(&mut self) {
@@ -83,7 +135,7 @@ impl Mouse {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
+        self.pending = Some((field, value, rx));
         thread::spawn(move || {
             let result = (|| -> Result<Sensors> {
                 let out = Command::new("/usr/bin/timeout")
@@ -111,49 +163,102 @@ impl Mouse {
             let _ = tx.send(result.map_err(|e| e.to_string()));
         });
     }
+    fn save_state(&self, active: bool) -> Result<()> {
+        let file = path();
+        fs::create_dir_all(file.parent().unwrap())?;
+        let tmp = file.with_extension("tmp");
+        let payload = SavedNaga {
+            grids: self.grids.clone(),
+            profile: self.profile,
+            active,
+        };
+        if let Err(e) = fs::write(&tmp, serde_json::to_vec_pretty(&payload)?) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = fs::rename(&tmp, &file) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
+    }
     fn apply(&mut self) -> Result<()> {
         let changes = bindings(&self.grids[self.profile]);
         for binding in &changes {
             crate::keys::parse(binding)?;
         }
-        let file = path();
-        fs::create_dir_all(file.parent().unwrap())?;
-        let tmp = file.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&self.grids)?)?;
+        let previous = self.active_bindings.clone();
         self.runner.take();
         let runner = if changes.is_empty() {
             None
         } else {
-            Some(Runner::start_for(&changes, true).context("Could not apply thumb grid")?)
-        };
-        fs::rename(tmp, file)?;
-        self.runner = runner;
-        Ok(())
-    }
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(result) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.pending = None;
-            match result {
-                Ok(values) => {
-                    self.sensors = values;
-                    if let Some([x, _]) = values.0 {
-                        self.dpi = x
-                    }
-                    if let Some(rate) = values.1 {
-                        self.rate = rate
-                    }
-                    self.sensor_status.clear();
-                }
+            match Runner::start_for(&changes, true).context("Could not apply thumb grid") {
+                Ok(r) => Some(r),
                 Err(e) => {
-                    self.sensors = (None, None);
-                    self.sensor_status = e;
+                    if let Some(prev) = previous {
+                        if let Ok(restored) = Runner::start_for(&prev, true) {
+                            self.runner = Some(restored);
+                        } else {
+                            self.active_bindings = None;
+                        }
+                    }
+                    return Err(e);
                 }
             }
+        };
+        let active = runner.is_some();
+        self.runner = runner;
+        self.active_bindings = if active { Some(changes) } else { None };
+        self.save_state(active)?;
+        Ok(())
+    }
+    pub fn poll(&mut self) {
+        let outcome = self.pending.as_ref().map(|(_, _, r)| r.try_recv());
+        match outcome {
+            Some(Ok(result)) => {
+                let (field, requested, _) = self.pending.take().unwrap();
+                match result {
+                    Ok(values) => {
+                        self.sensors = values;
+                        if let Some([x, _]) = values.0 {
+                            self.dpi = x;
+                        }
+                        if let Some(rate) = values.1 {
+                            self.rate = rate;
+                        }
+                        if field == "dpi" && values.0.is_some_and(|[x, _]| x != requested) {
+                            let actual = values.0.unwrap()[0];
+                            self.sensor_status =
+                                format!("Applied (hardware stepped to {actual} DPI).");
+                        } else {
+                            self.sensor_status.clear();
+                        }
+                    }
+                    Err(e) => {
+                        if field == "read" {
+                            self.sensors = (None, None);
+                        }
+                        self.sensor_status = e;
+                    }
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                let (field, _, _) = self.pending.take().unwrap();
+                if field == "read" {
+                    self.sensors = (None, None);
+                }
+                self.sensor_status = "Sensor worker exited unexpectedly.".into();
+            }
+            _ => {}
         }
         if self.runner.as_ref().is_some_and(Runner::stopped) {
             self.runner.take();
+            self.active_bindings = None;
             self.status = "Remapping stopped. Reconnect the receiver and apply again.".into();
         }
+    }
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.poll();
         ui.heading("Razer Naga V2 HyperSpeed");
         ui.horizontal(|ui| {
             ui.label(if self.connected {
@@ -211,7 +316,11 @@ impl Mouse {
             }
             if self.runner.is_some() && ui.button("Stop remapping").clicked() {
                 self.runner.take();
-                self.status = "Normal input restored.".into();
+                self.active_bindings = None;
+                self.status = match self.save_state(false) {
+                    Ok(()) => "Normal input restored.".into(),
+                    Err(e) => format!("Normal input restored (save failed: {e:#})."),
+                };
             }
         });
         ui.label(&self.status);
@@ -223,7 +332,11 @@ impl Mouse {
             if let Some([x, y]) = self.sensors.0 {
                 ui.horizontal(|ui| {
                     ui.label(format!("DPI  {x} × {y}"));
-                    ui.add(egui::DragValue::new(&mut self.dpi).range(100..=30000));
+                    ui.add(
+                        egui::DragValue::new(&mut self.dpi)
+                            .range(100..=30000)
+                            .speed(50.0),
+                    );
                     if ui.button("Apply DPI").clicked() {
                         self.sensor("dpi", self.dpi);
                     }
@@ -261,5 +374,22 @@ mod tests {
         let mapped = crate::keys::parse(&changes[0]).unwrap();
         assert_eq!(mapped.trigger, 12);
         assert_eq!(mapped.chords, vec![vec![59]]);
+    }
+    #[test]
+    fn legacy_and_structured_saved_grids_parse() {
+        let legacy: [Grid; 2] = std::array::from_fn(|_| ROW.map(str::to_owned));
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let parsed = parse_saved(&bytes).unwrap();
+        assert_eq!(parsed.profile, 0);
+        assert!(!parsed.active);
+
+        let modern = SavedNaga {
+            grids: legacy,
+            profile: 1,
+            active: true,
+        };
+        let parsed = parse_saved(&serde_json::to_vec(&modern).unwrap()).unwrap();
+        assert_eq!(parsed.profile, 1);
+        assert!(parsed.active);
     }
 }

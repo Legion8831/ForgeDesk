@@ -41,6 +41,8 @@ struct App {
     remember_routes: bool,
     screenshot: Option<String>,
     frames: u64,
+    oled_cache_key: (String, String, String),
+    oled_texture: Option<egui::TextureHandle>,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -57,7 +59,6 @@ impl App {
         appearance.apply(&cc.egui_ctx);
         let worker = Worker::new();
         let _ = worker.tx.send(Job::Refresh);
-        let args: Vec<_> = std::env::args().collect();
         let screenshot = args
             .iter()
             .position(|s| s == "--screenshot")
@@ -75,8 +76,9 @@ impl App {
                 let _ = worker.tx.send(Job::Replay(Box::new(job), 15));
             }
         }
+        let is_screenshot = screenshot.is_some();
         Self {
-            naga: naga::Mouse::new(),
+            naga: naga::Mouse::new(is_screenshot),
             settings: session.settings.clone(),
             session,
             appearance,
@@ -111,7 +113,39 @@ impl App {
             remember_routes: false,
             screenshot,
             frames: 0,
+            oled_cache_key: (String::new(), String::new(), String::new()),
+            oled_texture: None,
         }
+    }
+    pub(crate) fn on_window_reopen(&mut self, ctx: &egui::Context) {
+        self.appearance.apply(ctx);
+        self.oled_texture = None;
+    }
+    pub(crate) fn poll_background(&mut self) {
+        while let Ok(event) = self.worker.rx.try_recv() {
+            match event {
+                Event::Status(s, e) => {
+                    self.status = s;
+                    self.error = e;
+                }
+                Event::Devices(d) => self.devices = d,
+                Event::Audio(s) => {
+                    self.audio = s;
+                }
+                Event::Battery(b) => self.battery = b,
+                Event::Running(a, m, k) => {
+                    if self.mappings && !k && self.screenshot.is_none() {
+                        if let Err(e) = self.session.remember(&Job::StopKeys, &self.settings) {
+                            self.result(Err(e));
+                        }
+                    }
+                    self.mixer = a;
+                    self.mic = m;
+                    self.mappings = k;
+                }
+            }
+        }
+        self.naga.poll();
     }
     fn accent(&self) -> Color32 {
         design::palette(self.appearance.theme).accent
@@ -389,7 +423,7 @@ impl App {
                     ui.selectable_value(&mut self.settings.oled_mode, mode.into(), mode);
                 }
             });
-            let preview = if self.settings.oled_mode == "Image" {
+            if self.settings.oled_mode == "Image" {
                 ui.label("Image path · GIF, PNG, JPEG or BMP");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.settings.oled_path)
@@ -397,44 +431,63 @@ impl App {
                 );
                 if animation::is_gif(&self.settings.oled_path) {
                     ui.small("Apply to play the GIF on your keyboard.");
-                    hardware::text_pixels("GIF PLAYBACK")
-                } else {
-                    hardware::image_pixels(&self.settings.oled_path)
-                        .unwrap_or_else(|_| vec![0; 5120])
                 }
+            } else if self.settings.oled_mode == "Text" {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.settings.oled_text)
+                        .desired_rows(4)
+                        .desired_width(360.),
+                );
+                ui.small("Four lines, 16 characters each. Basic Latin text.");
             } else {
-                if self.settings.oled_mode == "Text" {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.settings.oled_text)
-                            .desired_rows(4)
-                            .desired_width(360.),
-                    );
-                    ui.small("Four lines, 16 characters each. Basic Latin text.");
+                ui.small(
+                    "Preview example. The keyboard clock uses your computer's local time.",
+                );
+            }
+            let cache_key = (
+                self.settings.oled_mode.clone(),
+                self.settings.oled_path.clone(),
+                self.settings.oled_text.clone(),
+            );
+            if self.oled_texture.is_none() || self.oled_cache_key != cache_key {
+                let preview = if self.settings.oled_mode == "Image" {
+                    if animation::is_gif(&self.settings.oled_path) {
+                        hardware::text_pixels("GIF PLAYBACK")
+                    } else {
+                        hardware::image_pixels(&self.settings.oled_path)
+                            .unwrap_or_else(|_| vec![0; 5120])
+                    }
+                } else if self.settings.oled_mode == "Clock" {
+                    hardware::text_pixels("09:41:00\nMon 16 Nov")
                 } else {
-                    ui.small(
-                        "Preview example. The keyboard clock uses your computer's local time.",
-                    );
-                }
-                hardware::text_pixels(if self.settings.oled_mode == "Clock" {
-                    "09:41:00\nMon 16 Nov"
-                } else {
-                    &self.settings.oled_text
-                })
-            };
+                    hardware::text_pixels(&self.settings.oled_text)
+                };
+                let pixels: Vec<Color32> = preview
+                    .iter()
+                    .map(|&v| if v >= 128 { Color32::WHITE } else { Color32::BLACK })
+                    .collect();
+                let image = egui::ColorImage {
+                    size: [128, 40],
+                    pixels,
+                };
+                self.oled_texture = Some(ui.ctx().load_texture(
+                    "oled-preview",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+                self.oled_cache_key = cache_key;
+            }
             let scale = (ui.available_width() / 128.).min(3.);
             let (r, _) =
                 ui.allocate_exact_size(egui::vec2(128. * scale, 40. * scale), egui::Sense::hover());
             ui.painter().rect_filled(r, 7., Color32::BLACK);
-            for (i, v) in preview.iter().enumerate() {
-                if *v >= 128 {
-                    let pos =
-                        r.min + egui::vec2((i % 128) as f32 * scale, (i / 128) as f32 * scale);
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(pos, egui::vec2(scale - 0.3, scale - 0.3)),
-                        0.,
-                        Color32::WHITE,
-                    );
-                }
+            if let Some(tex) = &self.oled_texture {
+                ui.painter().image(
+                    tex.id(),
+                    r.shrink(2.),
+                    egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+                    Color32::WHITE,
+                );
             }
             ui.horizontal_wrapped(|ui| {
                 if design::primary(ui, "Send to OLED", p, self.devices.apex).clicked() {
@@ -536,8 +589,8 @@ impl App {
                 self.accent(),
                 "Voice filter active. Choose ForgeDesk-Microphone in your voice app.",
             );
-            if ui.button("Stop audio processing").clicked() {
-                self.send(Job::StopAudio);
+            if ui.button("Stop voice filter").clicked() {
+                self.send(Job::StopMic);
             }
         }
         ui.label("Voice processing uses PipeWire's WebRTC filter. No microphone audio is recorded. For echo cancellation, route the voice app's playback to ForgeDesk voice-reference.");
@@ -998,29 +1051,7 @@ fn hid_label(code: u8) -> String {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frames += 1;
-        while let Ok(event) = self.worker.rx.try_recv() {
-            match event {
-                Event::Status(s, e) => {
-                    self.status = s;
-                    self.error = e
-                }
-                Event::Devices(d) => self.devices = d,
-                Event::Audio(s) => {
-                    self.audio = s;
-                }
-                Event::Battery(b) => self.battery = b,
-                Event::Running(a, m, k) => {
-                    if self.mappings && !k && self.screenshot.is_none() {
-                        if let Err(e) = self.session.remember(&Job::StopKeys, &self.settings) {
-                            self.result(Err(e));
-                        }
-                    }
-                    self.mixer = a;
-                    self.mic = m;
-                    self.mappings = k
-                }
-            }
-        }
+        self.poll_background();
         let p = design::palette(self.appearance.theme);
         egui::TopBottomPanel::bottom("status")
             .frame(
@@ -1362,20 +1393,23 @@ fn main() -> eframe::Result<()> {
         let _ = tray::signal("quit");
         return Ok(());
     }
-    std::fs::create_dir_all(audio::config_path()).ok();
+    let config_dir = audio::config_path();
+    std::fs::create_dir_all(&config_dir).map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(audio::config_path().join("instance.lock"));
-    if let Ok(ref file) = lock {
+        .open(config_dir.join("instance.lock"))
+        .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+    {
         use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             if let Err(e) = tray::signal("show") {
                 eprintln!("Could not reopen ForgeDesk: {e}");
             }
             return Ok(());
         }
     }
+    let _lock = lock;
     tray::run()
 }

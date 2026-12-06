@@ -19,7 +19,7 @@ pub fn category(job: &Job) -> Option<&'static str> {
         Job::Volumes(_) => "06-volumes",
         Job::DefaultGame => "07-default",
         Job::Rules(_) => "08-rules",
-        Job::Mic(_) => "09-mic",
+        Job::Mic(_) | Job::StopMic => "09-mic",
         Job::MicVolume(_, _) => "10-mic-volume",
         Job::StartKeys(_) | Job::StopKeys => "11-keys",
         _ => return None,
@@ -44,6 +44,13 @@ impl Session {
                 | Job::StartKeys(s) => s.validate()?,
                 Job::Sidetone(n) if *n > 18 => anyhow::bail!("Invalid session sidetone"),
                 Job::Sleep(n) if *n > 90 => anyhow::bail!("Invalid session sleep timer"),
+                Job::Rules(routes) => {
+                    for (_, channel) in routes {
+                        if !audio::CHANNELS.contains(&channel.as_str()) {
+                            anyhow::bail!("Invalid saved audio route");
+                        }
+                    }
+                }
                 _ if category(job).is_none() => anyhow::bail!("Invalid session action"),
                 _ => (),
             }
@@ -73,6 +80,10 @@ impl Session {
                 ] {
                     self.jobs.remove(key);
                 }
+            }
+            Job::StopMic => {
+                self.jobs.remove("09-mic");
+                self.jobs.remove("10-mic-volume");
             }
             Job::StopKeys | Job::RestoreRgb => {
                 self.jobs.remove(key);
@@ -108,7 +119,19 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
     let path = autostart_path();
     if enabled {
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, "[Desktop Entry]\nType=Application\nName=ForgeDesk\nExec=/usr/bin/forgedesk\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")?;
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/forgedesk"));
+        let exec_str = exe.to_string_lossy();
+        let exec_line = if exec_str.chars().any(|c| c.is_whitespace() || c == '"') {
+            format!("\"{}\"", exec_str.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            exec_str.into_owned()
+        };
+        fs::write(
+            path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=ForgeDesk\nExec={exec_line}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            ),
+        )?;
     } else if path.exists() {
         fs::remove_file(path)?;
     }
@@ -177,5 +200,23 @@ mod tests {
         let restored: Session =
             serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
         assert!(matches!(restored.jobs()[0], Job::Rgb(_)));
+    }
+    #[test]
+    fn stop_mic_keeps_mixer_jobs() {
+        let mut session = Session::default();
+        let settings = Settings::default();
+        for job in [
+            Job::StartAudio(settings.clone()),
+            Job::Volumes(settings.clone()),
+            Job::Mic(settings.clone()),
+            Job::MicVolume(settings.clone(), true),
+        ] {
+            session.record(&job, &settings).unwrap();
+        }
+        session.record(&Job::StopMic, &settings).unwrap();
+        assert!(session.jobs.contains_key("05-mixer"));
+        assert!(session.jobs.contains_key("06-volumes"));
+        assert!(!session.jobs.contains_key("09-mic"));
+        assert!(!session.jobs.contains_key("10-mic-volume"));
     }
 }

@@ -7,8 +7,12 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     rc::Rc,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError},
+        Arc, Mutex,
+    },
     thread,
+    time::Duration,
 };
 fn address() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -75,6 +79,8 @@ pub fn run() -> eframe::Result<()> {
     let socket = UnixDatagram::bind(&path).map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     let _endpoint = Endpoint(path);
     let (tx, rx) = mpsc::channel();
+    let active_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let notify_ctx = active_ctx.clone();
     thread::spawn(move || {
         let mut data = [0; 16];
         while let Ok(n) = socket.recv(&mut data) {
@@ -85,6 +91,11 @@ pub fn run() -> eframe::Result<()> {
             };
             if tx.send(quit).is_err() {
                 break;
+            }
+            if let Ok(guard) = notify_ctx.lock() {
+                if let Some(ctx) = guard.as_ref() {
+                    ctx.request_repaint();
+                }
             }
         }
     });
@@ -111,6 +122,7 @@ pub fn run() -> eframe::Result<()> {
             actions: actions.clone(),
             quitting: quitting.clone(),
         };
+        let setup_ctx = active_ctx.clone();
         eframe::run_native(
             "ForgeDesk",
             eframe::NativeOptions {
@@ -123,10 +135,13 @@ pub fn run() -> eframe::Result<()> {
                 ..Default::default()
             },
             Box::new(move |cc| {
+                if let Ok(mut guard) = setup_ctx.lock() {
+                    *guard = Some(cc.egui_ctx.clone());
+                }
                 {
                     let mut state = window.app.borrow_mut();
-                    if let Some(app) = state.as_ref() {
-                        app.appearance.apply(&cc.egui_ctx);
+                    if let Some(app) = state.as_mut() {
+                        app.on_window_reopen(&cc.egui_ctx);
                     } else {
                         *state = Some(App::new(cc));
                     }
@@ -134,8 +149,22 @@ pub fn run() -> eframe::Result<()> {
                 Ok(Box::new(window))
             }),
         )?;
-        if screenshot || quitting.get() || actions.recv() != Ok(false) {
+        if let Ok(mut guard) = active_ctx.lock() {
+            *guard = None;
+        }
+        if screenshot || quitting.get() {
             return Ok(());
+        }
+        loop {
+            match actions.recv_timeout(Duration::from_millis(200)) {
+                Ok(false) => break,
+                Ok(true) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(state) = app.borrow_mut().as_mut() {
+                        state.poll_background();
+                    }
+                }
+            }
         }
     }
 }

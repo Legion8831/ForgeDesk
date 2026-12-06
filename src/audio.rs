@@ -173,8 +173,9 @@ pub fn eq_config(target: &str, bands: [f32; 10]) -> Result<String> {
     if bands.iter().any(|g| !g.is_finite() || g.abs() > 12.) {
         bail!("EQ gains must be between -12 and +12 dB");
     }
+    let max_boost = bands.iter().copied().fold(0.0_f32, f32::max);
     let mut nodes = vec![
-        json!({"type":"builtin","name":"preamp","label":"linear","control":{"Mult":10f32.powf(-bands.iter().filter(|x|**x>0.).sum::<f32>()/20.)}}),
+        json!({"type":"builtin","name":"preamp","label":"linear","control":{"Mult":10f32.powf(-max_boost/20.)}}),
     ];
     let mut links = vec![];
     let mut prev = "preamp".to_owned();
@@ -196,6 +197,7 @@ pub fn eq_config(target: &str, bands: [f32; 10]) -> Result<String> {
 #[derive(Default)]
 pub struct Engine {
     modules: Vec<u32>,
+    mic_module: Option<u32>,
     filter: Option<Child>,
     pub active: bool,
     pub mic_active: bool,
@@ -307,7 +309,7 @@ impl Engine {
         {
             bail!("Select a physical microphone and output");
         }
-        self.load(&[
+        let id = pactl(&[
             "load-module",
             "module-echo-cancel",
             &format!("source_master={source}"),
@@ -317,12 +319,33 @@ impl Engine {
             "aec_method=webrtc",
             "aec_args=\"webrtc.noise_suppression=true webrtc.gain_control=false\"",
             "source_properties=device.description=ForgeDesk-Microphone",
-        ])?;
+        ])?
+        .parse::<u32>()?;
+        self.mic_module = Some(id);
         self.mic_active = true;
+        Ok(())
+    }
+    pub fn stop_mic(&mut self) -> Result<()> {
+        let Some(id) = self.mic_module else {
+            self.mic_active = false;
+            return Ok(());
+        };
+        let current = list("modules")?;
+        if current.iter().any(|m| {
+            m["index"].as_u64() == Some(id as u64)
+                && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
+        }) {
+            pactl(&["unload-module", &id.to_string()])?;
+        }
+        self.mic_module = None;
+        self.mic_active = false;
         Ok(())
     }
     pub fn stop(&mut self) -> Result<()> {
         let mut errors = Vec::new();
+        if let Err(e) = self.stop_mic() {
+            errors.push(e.to_string());
+        }
         if let Some(old) = self.old_default.take() {
             if pactl(&["get-default-sink"])
                 .unwrap_or_default()
@@ -330,31 +353,37 @@ impl Engine {
             {
                 if let Err(e) = pactl(&["set-default-sink", &old]) {
                     errors.push(e.to_string());
+                    self.old_default = Some(old);
                 }
             }
         }
         // Check ownership before unloading: PipeWire can restart and reuse module IDs.
-        match list("modules") {
-            Ok(current) => {
-                for id in self.modules.drain(..).rev() {
-                    if current.iter().any(|m| {
-                        m["index"].as_u64() == Some(id as u64)
-                            && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
-                    }) {
-                        if let Err(e) = pactl(&["unload-module", &id.to_string()]) {
-                            errors.push(e.to_string());
+        if !self.modules.is_empty() {
+            match list("modules") {
+                Ok(current) => {
+                    let mut remaining = Vec::new();
+                    for id in self.modules.drain(..).rev() {
+                        if current.iter().any(|m| {
+                            m["index"].as_u64() == Some(id as u64)
+                                && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
+                        }) {
+                            if let Err(e) = pactl(&["unload-module", &id.to_string()]) {
+                                errors.push(e.to_string());
+                                remaining.push(id);
+                            }
                         }
                     }
+                    remaining.reverse();
+                    self.modules = remaining;
                 }
+                Err(e) => errors.push(e.to_string()),
             }
-            Err(e) => errors.push(e.to_string()),
         }
         if let Some(mut c) = self.filter.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
         self.active = false;
-        self.mic_active = false;
         if !errors.is_empty() {
             bail!("Cleanup: {}", errors.join("; "));
         }
@@ -363,7 +392,12 @@ impl Engine {
 }
 impl Drop for Engine {
     fn drop(&mut self) {
-        if self.active || self.mic_active || self.filter.is_some() {
+        if self.active
+            || self.mic_active
+            || self.filter.is_some()
+            || !self.modules.is_empty()
+            || self.mic_module.is_some()
+        {
             let _ = self.stop();
         }
     }
@@ -397,5 +431,19 @@ mod tests {
     fn invalid_gains() {
         assert!(eq_config("test", [f32::NAN; 10]).is_err());
         assert!(eq_config("test", [13.; 10]).is_err());
+    }
+    #[test]
+    fn preamp_uses_peak_boost_not_sum() {
+        let cfg = eq_config("test", [6., 6., 6., 0., 0., 0., 0., 0., 0., 0.]).unwrap();
+        let expected = 10f32.powf(-6.0 / 20.0);
+        let mult_str = cfg
+            .split("\"Mult\":")
+            .nth(1)
+            .unwrap()
+            .split('}')
+            .next()
+            .unwrap();
+        let mult: f32 = mult_str.parse().unwrap();
+        assert!((mult - expected).abs() < 1e-4, "got {mult}, expected {expected}");
     }
 }
