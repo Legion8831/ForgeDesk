@@ -1,9 +1,17 @@
-# ForgeDesk 0.4.3 (alpha)
+# ForgeDesk 0.4.4 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.4
+
+**X** and **Quit** exit ForgeDesk and release its active audio devices.
+**Hide to tray** keeps the mixer and mappings running. Quit preserves startup
+choices. To keep audio off on the next launch, use **Stop & restore** first.
+That button also removes stale mixer devices when the mixer appears stopped.
+Cleanup reads module IDs from pactl short output and checks for leftover devices.
 
 ## What changed in 0.4.3
 
@@ -32,7 +40,7 @@ Connect the 2.4 GHz USB receiver, wake the mouse, and open **Naga mouse**.
 The WoW and Desktop grids initially pass through the mouse's number-row assignments
 (1 through 9, 0, minus, equals). These are local profiles based on that layout.
 Select a thumb button, choose its destination, and click **Apply profile**.
-Custom mappings are active until stopped or ForgeDesk quits. Closing to the tray keeps them active.
+Custom mappings are active until stopped or ForgeDesk quits. Choosing **Hide to tray** keeps them active.
 To enable access for custom remaps, run `sudo forgedesk-input-permissions enable`
 and reconnect the receiver. The default layout requires no input grab.
 DPI and polling controls require OpenRazer with support for USB device 1532:00B4
@@ -45,7 +53,7 @@ The window finishes closing on Wayland before ForgeDesk waits for a tray command
 
 ## What's new in 0.3.3
 
-Close the window to keep ForgeDesk running in the tray. Use Open or Quit from its menu. Launching ForgeDesk again also opens the existing session. Use `forgedesk --quit` to exit from a terminal.
+Choose **Hide to tray** to keep ForgeDesk running in the tray. Use Open or Quit from its menu. Launching ForgeDesk again also opens the existing session. Use `forgedesk --quit` to exit from a terminal.
 
 ## What's new in 0.3.2
 
@@ -92,7 +100,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.3_amd64.deb
+sudo apt install ./forgedesk_0.4.4_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis

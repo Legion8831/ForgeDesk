@@ -25,3 +25,8 @@ Run cargo test --locked and sh scripts/build-deb.sh. Inspect the amd64 package
 under dist with dpkg-deb and run the extracted binary with --diagnose.
 Keep Cargo.toml, Cargo.lock and README versions aligned. Review git diff,
 commit completed work and push to Legion8831/ForgeDesk as requested.
+
+Use pactl list short modules for IDs. Pop!_OS pactl JSON omits them.
+Run dbus-run-session -- sh scripts/test-mixer.sh for the isolated cleanup
+test with WirePlumber 0.5 policy only. X quits. Hide to tray keeps workers
+alive. Stop & restore must cancel pending audio replay and clear saved jobs.

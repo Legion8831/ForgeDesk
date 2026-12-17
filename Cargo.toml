@@ -1,6 +1,6 @@
 [package]
 name = "forgedesk"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Linux controls for SteelSeries Apex 5 and Arctis 7X"

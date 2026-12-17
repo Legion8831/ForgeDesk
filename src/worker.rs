@@ -31,7 +31,6 @@ pub enum Job {
     MicVolume(Settings, bool),
     StartKeys(Settings),
     StopKeys,
-    Cleanup,
     Quit,
 }
 pub enum Event {
@@ -211,8 +210,10 @@ impl Worker {
                                     Ok("Mixer started. Route apps below or select ForgeDesk channels in each app.".into())
                                 }
                                 Job::StopAudio => {
-                                    engine.stop()?;
                                     refresh_routes = true;
+                                    let stopped = engine.stop();
+                                    audio::cleanup_leftovers()?;
+                                    stopped?;
                                     Ok("Mixer and microphone filter stopped.".into())
                                 }
                                 Job::DefaultGame => {
@@ -263,13 +264,6 @@ impl Worker {
                                 Job::StopKeys => {
                                     keys = None;
                                     Ok("Keyboard mappings stopped.".into())
-                                }
-                                Job::Cleanup => {
-                                    if engine.active || engine.mic_active {
-                                        anyhow::bail!("Stop this app's mixer first");
-                                    }
-                                    audio::cleanup_leftovers()?;
-                                    Ok("Leftover ForgeDesk audio modules removed.".into())
                                 }
                                 Job::Quit | Job::Replay(_, _) => unreachable!(),
                             }
@@ -352,7 +346,9 @@ impl Worker {
             }
             drop(lighting);
             drop(keys);
-            let _ = engine.stop();
+            if let Err(e) = engine.stop() {
+                eprintln!("Audio shutdown failed: {e}");
+            }
         });
         Self {
             tx,

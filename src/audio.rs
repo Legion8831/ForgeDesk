@@ -356,11 +356,8 @@ impl Engine {
             self.mic_active = false;
             return Ok(());
         };
-        let current = list("modules")?;
-        if current.iter().any(|m| {
-            m["index"].as_u64() == Some(id as u64)
-                && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
-        }) {
+        let current = owned_modules()?;
+        if current.contains(&id) {
             pactl(&["unload-module", &id.to_string()])?;
         }
         self.mic_module = None;
@@ -385,14 +382,11 @@ impl Engine {
         }
         // Check ownership before unloading: PipeWire can restart and reuse module IDs.
         if !self.modules.is_empty() {
-            match list("modules") {
+            match owned_modules() {
                 Ok(current) => {
                     let mut remaining = Vec::new();
                     for id in self.modules.drain(..).rev() {
-                        if current.iter().any(|m| {
-                            m["index"].as_u64() == Some(id as u64)
-                                && m["argument"].as_str().unwrap_or("").contains("forgedesk.")
-                        }) {
+                        if current.contains(&id) {
                             if let Err(e) = pactl(&["unload-module", &id.to_string()]) {
                                 errors.push(e.to_string());
                                 remaining.push(id);
@@ -428,17 +422,59 @@ impl Drop for Engine {
         }
     }
 }
+// pactl JSON omits module indices on Pop!_OS. Short output includes them.
+// Ignore unrelated modules, including multiline configuration fragments.
+fn module_ids(output: &str) -> Vec<u32> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let id = fields.next()?.parse().ok()?;
+            let kind = fields.next()?;
+            let args: Vec<_> = fields.collect();
+            let owned = match kind {
+                "module-null-sink" => CHANNELS
+                    .iter()
+                    .any(|ch| args.contains(&format!("sink_name=forgedesk.{ch}").as_str())),
+                "module-loopback" => {
+                    args.contains(&"sink=forgedesk.eq")
+                        && CHANNELS.iter().any(|ch| {
+                            args.contains(&format!("source=forgedesk.{ch}.monitor").as_str())
+                        })
+                }
+                "module-echo-cancel" => {
+                    args.contains(&"source_name=forgedesk.mic")
+                        && args.contains(&"sink_name=forgedesk.voice-reference")
+                }
+                _ => false,
+            };
+            owned.then_some(id)
+        })
+        .collect()
+}
+fn owned_modules() -> Result<Vec<u32>> {
+    Ok(module_ids(&pactl(&["list", "short", "modules"])?))
+}
 pub fn cleanup_leftovers() -> Result<()> {
-    for m in list("modules")?.iter().rev() {
-        let a = m["argument"].as_str().unwrap_or("");
-        if a.split_whitespace().any(|v| {
-            v.starts_with("sink_name=forgedesk.")
-                || v.starts_with("source=forgedesk.")
-                || v.starts_with("source_name=forgedesk.")
-        }) {
-            if let Some(id) = m["index"].as_u64() {
-                pactl(&["unload-module", &id.to_string()])?;
-            }
+    let mut errors = Vec::new();
+    for id in owned_modules()?.into_iter().rev() {
+        if let Err(e) = pactl(&["unload-module", &id.to_string()]) {
+            errors.push(format!("{id}: {e}"));
+        }
+    }
+    let remaining = owned_modules()?;
+    if !remaining.is_empty() {
+        bail!(
+            "ForgeDesk modules still loaded {remaining:?}. {}",
+            errors.join(", ")
+        );
+    }
+    for sink in list("sinks")? {
+        if let Some(name) = sink["name"]
+            .as_str()
+            .filter(|n| n.starts_with("forgedesk."))
+        {
+            bail!("Audio device {name} still exists. Check for a running EQ process.");
         }
     }
     Ok(())
@@ -446,6 +482,41 @@ pub fn cleanup_leftovers() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires a private PipeWire server with only fd_test_output"]
+    fn isolated_mixer_cleanup() -> Result<()> {
+        let sinks = list("sinks")?;
+        assert_eq!(sinks.len(), 1);
+        assert_eq!(sinks[0]["name"], "fd_test_output");
+        let mut engine = Engine::default();
+        engine.start("fd_test_output", [0.; 10])?;
+        assert_eq!(owned_modules()?.len(), 8);
+        engine.default_game()?;
+        engine.stop()?;
+        assert!(owned_modules()?.is_empty());
+        assert_eq!(pactl(&["get-default-sink"])?, "fd_test_output");
+        pactl(&[
+            "load-module",
+            "module-null-sink",
+            "sink_name=forgedesk.chat",
+        ])?;
+        cleanup_leftovers()?;
+        cleanup_leftovers()?;
+        assert_eq!(list("sinks")?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn short_modules_only_select_our_exact_devices() {
+        let rows = "536870916\tmodule-null-sink\tsink_name=forgedesk.game rate=48000
+536870917 module-loopback source=forgedesk.game.monitor sink=forgedesk.eq latency_msec=30
+garbage
+18 module-echo-cancel source_master=other source_name=forgedesk.mic sink_name=forgedesk.voice-reference
+19 module-null-sink sink_name=forgedesk.game.other
+20 module-loopback source=forgedesk.game.monitor sink=elsewhere
+21 module-null-sink sink_name=other description=forgedesk.game
+22 module-echo-cancel source_name=forgedesk.mic sink_name=other";
+        assert_eq!(module_ids(rows), vec![536870916, 536870917, 18]);
+    }
     #[test]
     fn discord_bypass_and_reconnect() {
         let mut input = json!({"index":1161,"sink":869,"properties":{"application.name":"WEBRTC VoiceEngine","application.process.binary":"Discord"}});

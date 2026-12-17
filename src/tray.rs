@@ -152,7 +152,12 @@ pub fn run() -> eframe::Result<()> {
         if let Ok(mut guard) = active_ctx.lock() {
             *guard = None;
         }
-        if screenshot || quitting.get() {
+        // Only the explicit tray action keeps the worker alive after close.
+        let hide = app
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|state| std::mem::take(&mut state.hide_to_tray));
+        if screenshot || quitting.get() || !hide {
             return Ok(());
         }
         loop {

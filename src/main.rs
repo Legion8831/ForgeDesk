@@ -15,6 +15,7 @@ use std::{sync::OnceLock, time::Duration};
 use worker::{Event, Job, Worker};
 
 struct App {
+    hide_to_tray: bool,
     naga: naga::Mouse,
     session: session::Session,
     appearance: design::Appearance,
@@ -78,6 +79,7 @@ impl App {
         }
         let is_screenshot = screenshot.is_some();
         Self {
+            hide_to_tray: false,
             naga: naga::Mouse::new(is_screenshot),
             settings: session.settings.clone(),
             session,
@@ -627,10 +629,7 @@ impl App {
             {
                 self.send(Job::StartAudio(self.settings.clone()));
             }
-            if ui
-                .add_enabled(self.mixer || self.mic, egui::Button::new("Stop & restore"))
-                .clicked()
-            {
+            if ui.button("Stop & restore").clicked() {
                 self.send(Job::StopAudio);
             }
             if ui
@@ -869,18 +868,10 @@ if ui.button("Voice clarity").clicked(){self.settings.eq=[-3.,-2.,-1.,0.,1.,2.,3
         ui.separator();
         ui.label("Runtime: PipeWire + pipewire-pulse + pactl. The GUI uses native Wayland with an X11 fallback.");
         ui.label("Permissions: the supplied rules grant your active desktop session access to these two USB models. Keyboard remapping needs the separate optional input rules.");
-        if ui
-            .add_enabled(
-                !self.mixer && !self.mic,
-                egui::Button::new("Remove leftover ForgeDesk audio"),
-            )
-            .clicked()
-        {
-            self.send(Job::Cleanup);
+        if ui.button("Stop and remove ForgeDesk audio").clicked() {
+            self.send(Job::StopAudio);
         }
-        ui.small(
-            "Use only if a prior instance crashed and no other ForgeDesk instance is running.",
-        );
+        ui.small("Stops the mixer and voice filter, removes leftover devices and clears audio startup jobs.");
         ui.label("Firmware updating, GG cloud services and recording are not included. This is an independent app, not a SteelSeries product.");
     }
     fn appearance_page(&mut self, ui: &mut egui::Ui) {
@@ -1275,7 +1266,12 @@ impl eframe::App for App {
                         {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
+                        if ui.button("Quit").clicked() {
+                            self.hide_to_tray = false;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                         if ui.button("Hide to tray").clicked() {
+                            self.hide_to_tray = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if ui.button("Refresh devices").clicked() {
@@ -1436,7 +1432,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if std::env::args().any(|a| a == "--quit") {
-        let _ = tray::signal("quit");
+        tray::signal("quit").map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
         return Ok(());
     }
     let config_dir = audio::config_path();
