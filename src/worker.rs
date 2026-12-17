@@ -6,7 +6,6 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    collections::HashSet,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -60,7 +59,9 @@ fn send_oled(lighting: &crate::lighting::Lighting, pixels: Vec<u8>) -> Result<()
     }
 }
 fn next_pending_index(pending: &[(Instant, Job, u8)], now: Instant) -> Option<usize> {
-    let mixer_waiting = pending.iter().any(|(_, j, _)| matches!(j, Job::StartAudio(_)));
+    let mixer_waiting = pending
+        .iter()
+        .any(|(_, j, _)| matches!(j, Job::StartAudio(_)));
     let mic_waiting = pending.iter().any(|(_, j, _)| matches!(j, Job::Mic(_)));
     pending
         .iter()
@@ -69,12 +70,7 @@ fn next_pending_index(pending: &[(Instant, Job, u8)], now: Instant) -> Option<us
             if *at > now {
                 return false;
             }
-            if mixer_waiting
-                && matches!(
-                    job,
-                    Job::Volumes(_) | Job::DefaultGame | Job::Rules(_)
-                )
-            {
+            if mixer_waiting && matches!(job, Job::Volumes(_) | Job::DefaultGame | Job::Rules(_)) {
                 return false;
             }
             if mic_waiting && matches!(job, Job::MicVolume(_, true)) {
@@ -98,7 +94,7 @@ impl Worker {
             let mut oled_last = Instant::now();
             let mut route_last = Instant::now();
             let mut rules: Vec<(String, String)> = vec![];
-            let mut routed = HashSet::new();
+            let mut refresh_routes = false;
             let mut pending: Vec<(Instant, Job, u8)> = vec![];
             loop {
                 let received = rx.recv_timeout(Duration::from_millis(25));
@@ -210,13 +206,13 @@ impl Worker {
                                         engine.start(&s.output, s.eq)?;
                                     }
                                     rules = s.routes.clone();
-                                    routed.clear();
+                                    refresh_routes = true;
                                     set_volumes(&s)?;
                                     Ok("Mixer started. Route apps below or select ForgeDesk channels in each app.".into())
                                 }
                                 Job::StopAudio => {
                                     engine.stop()?;
-                                    routed.clear();
+                                    refresh_routes = true;
                                     Ok("Mixer and microphone filter stopped.".into())
                                 }
                                 Job::DefaultGame => {
@@ -229,11 +225,12 @@ impl Worker {
                                 }
                                 Job::Route(id, ch) => {
                                     audio::route(id, &ch)?;
+                                    refresh_routes = true;
                                     Ok(format!("Stream moved to {ch}."))
                                 }
                                 Job::Rules(r) => {
                                     rules = r;
-                                    routed.clear();
+                                    refresh_routes = true;
                                     Ok("Automatic routes updated. Save a profile to retain them."
                                         .into())
                                 }
@@ -320,30 +317,35 @@ impl Worker {
                         let _ = et.send(Event::Status(format!("Clock stopped: {e}"), true));
                     }
                 }
-                if engine.active
-                    && !rules.is_empty()
-                    && route_last.elapsed() > Duration::from_secs(3)
+                if refresh_routes
+                    || (engine.active && route_last.elapsed() > Duration::from_secs(3))
                 {
                     route_last = Instant::now();
-                    if let Ok(s) = audio::snapshot() {
-                        let present: HashSet<_> = s
-                            .streams
-                            .iter()
-                            .map(|v| (v.index, v.binary.clone()))
-                            .collect();
-                        routed.retain(|k| present.contains(k));
-                        for stream in s.streams {
-                            let key = (stream.index, stream.binary.clone());
-                            if !routed.contains(&key) {
-                                if let Some((_, channel)) = rules
-                                    .iter()
-                                    .find(|(b, _)| !b.is_empty() && *b == stream.binary)
-                                {
-                                    if audio::route(stream.index, channel).is_ok() {
-                                        routed.insert(key);
+                    refresh_routes = false;
+                    match audio::snapshot() {
+                        Ok(mut s) => {
+                            if engine.active {
+                                for stream in &mut s.streams {
+                                    if let Some(channel) = stream.needed_route(&rules) {
+                                        match audio::route(stream.index, channel) {
+                                            Ok(()) => stream.sink = format!("forgedesk.{channel}"),
+                                            Err(e) => {
+                                                let _ = et.send(Event::Status(
+                                                    format!("Cannot route {}: {e}", stream.name),
+                                                    true,
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            let _ = et.send(Event::Audio(s));
+                        }
+                        Err(e) => {
+                            let _ = et.send(Event::Status(
+                                format!("Cannot read audio routes: {e}"),
+                                true,
+                            ));
                         }
                     }
                 }

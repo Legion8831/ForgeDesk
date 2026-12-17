@@ -23,6 +23,8 @@ pub struct Stream {
     pub index: u64,
     pub name: String,
     pub binary: String,
+    #[serde(default)]
+    pub sink: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -78,7 +80,10 @@ fn list(what: &str) -> Result<Vec<Value>> {
     ])?)?)
 }
 fn endpoints(what: &str) -> Result<Vec<Endpoint>> {
-    Ok(list(what)?
+    Ok(parse_endpoints(&list(what)?))
+}
+fn parse_endpoints(values: &[Value]) -> Vec<Endpoint> {
+    values
         .iter()
         .filter_map(|v| {
             let name = v["name"].as_str()?;
@@ -90,37 +95,58 @@ fn endpoints(what: &str) -> Result<Vec<Endpoint>> {
                 label: v["description"].as_str().unwrap_or(name).into(),
             })
         })
-        .collect())
+        .collect()
+}
+fn playback(v: &Value, sinks: &[Value]) -> Option<Stream> {
+    let p = &v["properties"];
+    let node = p["node.name"].as_str().unwrap_or_default();
+    let media = p["media.name"].as_str().unwrap_or_default();
+    let name = p["application.name"].as_str().unwrap_or(media);
+    if node.starts_with("forgedesk.")
+        || node.starts_with("output.loopback-")
+        || media.starts_with("loopback-")
+        || media == "ForgeDesk EQ"
+        || name.contains("Loopback")
+        || media.contains("forgedesk.")
+    {
+        return None;
+    }
+    let sink = sinks
+        .iter()
+        .find(|s| s["index"] == v["sink"])
+        .and_then(|s| s["name"].as_str())
+        .unwrap_or("unknown");
+    Some(Stream {
+        index: v["index"].as_u64()?,
+        name: if name.is_empty() {
+            "Audio stream"
+        } else {
+            name
+        }
+        .into(),
+        binary: p["application.process.binary"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
+        sink: sink.into(),
+    })
+}
+impl Stream {
+    pub fn needed_route<'a>(&self, rules: &'a [(String, String)]) -> Option<&'a str> {
+        let (_, channel) = rules
+            .iter()
+            .find(|(b, _)| !b.is_empty() && *b == self.binary)?;
+        (self.sink.strip_prefix("forgedesk.") != Some(channel.as_str())).then_some(channel)
+    }
 }
 pub fn snapshot() -> Result<Snapshot> {
+    let sinks = list("sinks")?;
     Ok(Snapshot {
-        sinks: endpoints("sinks")?,
+        sinks: parse_endpoints(&sinks),
         sources: endpoints("sources")?,
         streams: list("sink-inputs")?
             .iter()
-            .filter_map(|v| {
-                let p = &v["properties"];
-                let name = p["application.name"]
-                    .as_str()
-                    .or(p["media.name"].as_str())
-                    .unwrap_or("Audio stream");
-                if name.contains("Loopback")
-                    || p["media.name"]
-                        .as_str()
-                        .unwrap_or("")
-                        .contains("forgedesk.")
-                {
-                    return None;
-                }
-                Some(Stream {
-                    index: v["index"].as_u64()?,
-                    name: name.into(),
-                    binary: p["application.process.binary"]
-                        .as_str()
-                        .unwrap_or("")
-                        .into(),
-                })
-            })
+            .filter_map(|v| playback(v, &sinks))
             .collect(),
     })
 }
@@ -421,6 +447,29 @@ pub fn cleanup_leftovers() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn discord_bypass_and_reconnect() {
+        let mut input = json!({"index":1161,"sink":869,"properties":{"application.name":"WEBRTC VoiceEngine","application.process.binary":"Discord"}});
+        let sinks = [
+            json!({"index":869,"name":"forgedesk.eq"}),
+            json!({"index":899,"name":"forgedesk.chat"}),
+        ];
+        let rules = [("Discord".into(), "chat".into())];
+        let voice = playback(&input, &sinks).unwrap();
+        assert_eq!(voice.sink, "forgedesk.eq");
+        assert_eq!(voice.needed_route(&rules), Some("chat"));
+        input["sink"] = json!(899);
+        assert_eq!(playback(&input, &sinks).unwrap().needed_route(&rules), None);
+        input["sink"] = json!(883);
+        input["properties"]["application.process.binary"] = json!("wine64-preloader");
+        assert_eq!(playback(&input, &sinks).unwrap().needed_route(&rules), None);
+    }
+    #[test]
+    fn exclude_internal_playback() {
+        for node in ["output.loopback-17458-13", "forgedesk.eq.output"] {
+            assert!(playback(&json!({"index":1,"properties":{"node.name":node}}), &[]).is_none());
+        }
+    }
+    #[test]
     fn config_escapes_target() {
         let c = eq_config("device\"with\"quotes", [0.; 10]).unwrap();
         assert!(c.contains("device\\\"with\\\"quotes"));
@@ -444,6 +493,9 @@ mod tests {
             .next()
             .unwrap();
         let mult: f32 = mult_str.parse().unwrap();
-        assert!((mult - expected).abs() < 1e-4, "got {mult}, expected {expected}");
+        assert!(
+            (mult - expected).abs() < 1e-4,
+            "got {mult}, expected {expected}"
+        );
     }
 }

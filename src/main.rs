@@ -447,9 +447,7 @@ impl App {
                 );
                 ui.small("Four lines, 16 characters each. Basic Latin text.");
             } else {
-                ui.small(
-                    "Preview example. The keyboard clock uses your computer's local time.",
-                );
+                ui.small("Preview example. The keyboard clock uses your computer's local time.");
             }
             let cache_key = (
                 self.settings.oled_mode.clone(),
@@ -471,7 +469,13 @@ impl App {
                 };
                 let pixels: Vec<Color32> = preview
                     .iter()
-                    .map(|&v| if v >= 128 { Color32::WHITE } else { Color32::BLACK })
+                    .map(|&v| {
+                        if v >= 128 {
+                            Color32::WHITE
+                        } else {
+                            Color32::BLACK
+                        }
+                    })
                     .collect();
                 let image = egui::ColorImage {
                     size: [128, 40],
@@ -692,6 +696,14 @@ if ui.button("Voice clarity").clicked(){self.settings.eq=[-3.,-2.,-1.,0.,1.,2.,3
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new("APP ROUTING").color(self.accent()));
+            if ui
+                .add_enabled(self.mixer, egui::Button::new("Remember Discord → Chat"))
+                .clicked()
+            {
+                self.settings.routes.retain(|(b, _)| b != "Discord");
+                self.settings.routes.push(("Discord".into(), "chat".into()));
+                self.send(Job::Rules(self.settings.routes.clone()));
+            }
             if ui.button("Refresh streams").clicked() {
                 self.send(Job::Refresh);
             }
@@ -705,22 +717,35 @@ if ui.button("Voice clarity").clicked(){self.settings.eq=[-3.,-2.,-1.,0.,1.,2.,3
                     }
                 });
             ui.checkbox(&mut self.remember_routes, "Remember app route");
+            ui.small("Routing a remembered app updates its rule.");
         });
         for stream in self.audio.streams.clone() {
             ui.horizontal(|ui| {
                 ui.label(&stream.name);
                 ui.small(&stream.binary);
+                let destination = match stream.sink.as_str() {
+                    "forgedesk.eq" => "EQ (bypasses sliders)",
+                    name => name.strip_prefix("forgedesk.").unwrap_or("Other output"),
+                };
+                ui.label(format!("→ {destination}"))
+                    .on_hover_text(&stream.sink);
+                let remembered = self
+                    .settings
+                    .routes
+                    .iter()
+                    .any(|(b, _)| !b.is_empty() && *b == stream.binary);
                 if ui
                     .add_enabled(self.mixer, egui::Button::new("Route here"))
                     .clicked()
                 {
-                    self.send(Job::Route(stream.index, self.route_channel.clone()));
-                    if self.remember_routes && !stream.binary.is_empty() {
+                    if (self.remember_routes || remembered) && !stream.binary.is_empty() {
                         self.settings.routes.retain(|(b, _)| *b != stream.binary);
                         self.settings
                             .routes
                             .push((stream.binary.clone(), self.route_channel.clone()));
                         self.send(Job::Rules(self.settings.routes.clone()));
+                    } else {
+                        self.send(Job::Route(stream.index, self.route_channel.clone()));
                     }
                 }
             });
@@ -1261,7 +1286,9 @@ impl eframe::App for App {
                             ui,
                             &format!(
                                 "{} / 3 devices",
-                                self.devices.apex as usize + self.devices.arctis as usize + self.naga.connected as usize
+                                self.devices.apex as usize
+                                    + self.devices.arctis as usize
+                                    + self.naga.connected as usize
                             ),
                             self.devices.apex || self.devices.arctis || self.naga.connected,
                             p,

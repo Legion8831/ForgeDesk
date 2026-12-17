@@ -1,9 +1,24 @@
-# ForgeDesk 0.4.2 (alpha)
+# ForgeDesk 0.4.3 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.3
+
+The mixer shows live destinations and flags streams that bypass the channel
+sliders through ForgeDesk EQ. Internal loopbacks and the EQ output are hidden.
+Remembered rules check the actual output every three seconds while mixing.
+
+For independent game and Discord playback, choose the Arctis 7X as output,
+start the mixer and use **Use Game as default**. Check that the game shows
+**game** and route it there if needed. Click **Remember Discord → Chat**
+to route the Linux `Discord` process, including **WEBRTC VoiceEngine**.
+This affects all playback from that binary. Other clients can use **Remember
+app route** and **Route here**. A new route for a remembered app replaces
+its rule. Leave balance centered and click **Apply mixer levels** after
+adjusting Game and Chat. Save your profile to include these rules.
 
 ## What changed in 0.4.2
 
@@ -77,7 +92,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.2_amd64.deb
+sudo apt install ./forgedesk_0.4.3_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis
