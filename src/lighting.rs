@@ -18,17 +18,26 @@ const FRAME: Duration = Duration::from_nanos(16_666_667);
 pub fn breathe(seconds: f32) -> f32 {
     0.15 + 0.85 * (seconds.cos() + 1.) * 0.5
 }
-fn frame_color(s: &Settings, seconds: f32) -> ([u8; 3], f32) {
+pub struct Frame<'a> {
+    pub color: [u8; 3],
+    pub brightness: f32,
+    pub overrides: &'a [(u8, [u8; 3])],
+}
+pub fn frame(s: &Settings, seconds: f32) -> Frame<'_> {
+    // Presets fill nearly every key. Keep them saved, but do not mask Rainbow.
+    let mut frame = Frame {
+        color: s.color,
+        brightness: s.brightness,
+        overrides: &s.overrides,
+    };
     if s.effect == "Breathe" {
-        (s.color, s.brightness * breathe(seconds))
+        frame.brightness *= breathe(seconds);
     } else if s.effect == "Rainbow" {
-        (
-            eframe::egui::ecolor::Hsva::new((seconds * 0.12).fract(), 1., 1., 1.).to_srgb(),
-            s.brightness,
-        )
-    } else {
-        (s.color, s.brightness)
+        frame.color =
+            eframe::egui::ecolor::Hsva::new((seconds * 0.12).fract(), 1., 1., 1.).to_srgb();
+        frame.overrides = &[];
     }
+    frame
 }
 fn next_deadline(previous: Instant, now: Instant) -> Instant {
     let next = previous + FRAME;
@@ -67,7 +76,7 @@ impl Lighting {
                     }
                     Ok(Command::Apply(s)) => {
                         active = None;
-                        let (color, brightness) = frame_color(&s, 0.0);
+                        let f = frame(&s, 0.0);
                         let result = (|| -> anyhow::Result<()> {
                             s.validate()?;
                             if device.is_none() {
@@ -76,7 +85,7 @@ impl Lighting {
                             device
                                 .as_ref()
                                 .unwrap()
-                                .write(color, brightness, &s.overrides)?;
+                                .write(f.color, f.brightness, f.overrides)?;
                             Ok(())
                         })();
                         match result {
@@ -113,7 +122,7 @@ impl Lighting {
                 if let Some(s) = &active {
                     if Instant::now() >= next {
                         let t = epoch.elapsed().as_secs_f32();
-                        let (color, brightness) = frame_color(s, t);
+                        let f = frame(s, t);
                         let result = (|| -> anyhow::Result<()> {
                             if device.is_none() {
                                 device = Some(hardware::RgbDevice::open()?);
@@ -121,7 +130,7 @@ impl Lighting {
                             device
                                 .as_ref()
                                 .unwrap()
-                                .write(color, brightness, &s.overrides)
+                                .write(f.color, f.brightness, f.overrides)
                         })();
                         if let Err(e) = result {
                             active = None;
@@ -177,12 +186,27 @@ mod tests {
         assert_eq!(next_deadline(start, delayed), delayed + FRAME);
     }
     #[test]
-    fn rainbow_initial_frame_matches_hue_zero() {
+    fn rainbow_animates_every_report_entry_without_erasing_presets() {
         let mut s = Settings::default();
+        crate::design::apply_preset(&mut s, crate::design::PRESETS[0]);
+        let saved = s.overrides.clone();
+        assert!(saved.len() > 90);
         s.effect = "Rainbow".into();
-        s.color = [0, 0, 255];
-        let (c0, b0) = frame_color(&s, 0.0);
-        assert_eq!(c0, [255, 0, 0]);
-        assert!((b0 - s.brightness).abs() < 1e-6);
+        s.brightness = 0.7;
+        for (t, expected) in [
+            (0., [179, 0, 0]),
+            (1. / 0.36, [0, 179, 0]),
+            (2. / 0.36, [0, 0, 179]),
+        ] {
+            let f = frame(&s, t);
+            let report = hardware::rgb_packet(f.color, f.brightness, f.overrides);
+            for entry in report[3..3 + 4 * report[2] as usize].chunks_exact(4) {
+                assert_eq!(entry[1..], expected);
+            }
+        }
+        for mode in ["Static", "Breathe"] {
+            s.effect = mode.into();
+            assert_eq!(frame(&s, 1.).overrides, saved);
+        }
     }
 }

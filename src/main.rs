@@ -306,16 +306,20 @@ impl App {
     }
     fn keyboard(&mut self, ui: &mut egui::Ui) {
         let p = design::palette(self.appearance.theme);
-        design::heading(
-            ui,
-            "Apex 5",
-            "Find your colors. Make every key feel like yours.",
-            p,
-        );
+        design::heading(ui, "Apex 5", "Keyboard lighting and OLED display", p);
         design::full_card(ui, p, |ui| {
             ui.horizontal(|ui| {
                 design::label(ui, "LIGHTING PREVIEW", p);
-                design::pill(ui, &self.lighting_name, true, p);
+                design::pill(
+                    ui,
+                    if self.settings.effect == "Rainbow" {
+                        "Rainbow"
+                    } else {
+                        &self.lighting_name
+                    },
+                    true,
+                    p,
+                );
             });
             if let Some(key) = design::keyboard(ui, &self.settings, Some(self.rgb_usage), p) {
                 self.rgb_usage = key;
@@ -379,7 +383,11 @@ impl App {
                     ui.selectable_value(&mut self.settings.effect, effect.into(), effect);
                 }
             });
-            ui.small("Schemes use per-key colors. Clear overrides for a uniform base color or full-keyboard rainbow.");
+            if self.settings.effect == "Rainbow" {
+                ui.small("Rainbow cycles the whole keyboard. Static and Breathe restore your saved key colors.");
+            } else {
+                ui.small("Clear overrides to use one base color across all keys.");
+            }
             ui.collapsing("Selected key & overrides", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("ledkey")

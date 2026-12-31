@@ -1,9 +1,16 @@
-# ForgeDesk 0.4.6 (alpha)
+# ForgeDesk 0.4.7 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.7
+
+On the Keyboard page, select **Rainbow** and click **Apply lighting**.
+The whole Apex 5 cycles through colors even with a preset selected.
+Your individual key colors return when you apply **Static** or **Breathe**.
+The preview animates independently of the keyboard.
 
 ## What changed in 0.4.6
 
@@ -106,8 +113,7 @@ Runtime sessions are stored in `~/.config/forgedesk/session.json`.
 
 Close ForgeDesk before installing this update. Existing profiles and permissions
 are retained. Choose app colors in Appearance or the wide-window theme dock.
-Keyboard schemes still require Apply lighting. Clear per-key overrides when
-you want rainbow to affect every key.
+Keyboard schemes still require Apply lighting. Rainbow temporarily ignores per-key overrides.
 
 The USB packet format and audio/headset/input functionality are retained.
 Actual lighting cadence depends on the keyboard and USB driver. The build
@@ -120,7 +126,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.6_amd64.deb
+sudo apt install ./forgedesk_0.4.7_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis

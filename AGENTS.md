@@ -38,3 +38,5 @@ the game name plus binary. The private test also checks synthetic Game and
 Chat peaks at a second output via pacat and parec.
 
 Keep theme controls in Appearance. Use native window controls and keep Hide to tray in the left sidebar.
+
+Rainbow temporarily ignores saved per-key colors. Keep the preview and HID output on the shared lighting frame logic.

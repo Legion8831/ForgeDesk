@@ -571,17 +571,23 @@ pub fn keyboard(
     let size = egui::vec2(unit * 23., unit * 6.4);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut chosen = None;
+    let seconds = ui.input(|i| i.time) as f32;
+    let frame = crate::lighting::frame(settings, seconds);
+    if settings.effect != "Static" {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
     for key in layout() {
         let r = egui::Rect::from_min_size(
             rect.min + egui::vec2(key.x * unit, key.y * unit),
             egui::vec2(key.w * unit - 3., unit - 3.),
         );
-        let color = settings
+        let color = frame
             .overrides
             .iter()
             .find(|(k, _)| *k == key.usage)
             .map(|(_, c)| *c)
-            .unwrap_or(settings.color);
+            .unwrap_or(frame.color);
         let color = Color32::from_rgb(color[0], color[1], color[2]);
         let response = ui.interact(r, ui.id().with(("keycap", key.usage)), egui::Sense::click());
         ui.painter().rect_filled(r, 4., p.field);
@@ -597,7 +603,7 @@ pub fn keyboard(
                 if selected == Some(key.usage) || response.hovered() {
                     p.text
                 } else {
-                    color.gamma_multiply(0.65)
+                    color.gamma_multiply(0.65 * frame.brightness)
                 },
             ),
             egui::StrokeKind::Inside,
@@ -607,7 +613,7 @@ pub fn keyboard(
                 r.left_bottom() + egui::vec2(4., -3.),
                 r.right_bottom() + egui::vec2(-4., -3.),
             ],
-            Stroke::new(2_f32, color.gamma_multiply(settings.brightness)),
+            Stroke::new(2_f32, color.gamma_multiply(frame.brightness)),
         );
         if unit > 26. {
             ui.painter().text(
