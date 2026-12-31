@@ -36,3 +36,5 @@ sink. A game pinned to HDMI can bypass the default Game sink. Check both
 legs with --diagnose (mixer_output and streams). Keep Wine rules scoped to
 the game name plus binary. The private test also checks synthetic Game and
 Chat peaks at a second output via pacat and parec.
+
+Keep theme controls in Appearance. Use native window controls and keep Hide to tray in the left sidebar.

@@ -1,9 +1,16 @@
-# ForgeDesk 0.4.5 (alpha)
+# ForgeDesk 0.4.6 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.6
+
+Use the window title bar to minimize, maximize or quit. **Hide to tray**
+and **Refresh devices** are at the bottom of the left sidebar. Themes and
+text size live in **Appearance**. The main pages use the space previously
+occupied by the theme panel.
 
 ## What changed in 0.4.5
 
@@ -20,7 +27,7 @@ remain as fallbacks. Use **Remember Discord → Chat** for Discord.
 
 ## What changed in 0.4.4
 
-**X** and **Quit** exit ForgeDesk and release its active audio devices.
+**X** and the tray menu’s **Quit** exit ForgeDesk and release its active audio devices.
 **Hide to tray** keeps the mixer and mappings running. Quit preserves startup
 choices. To keep audio off on the next launch, use **Stop & restore** first.
 That button also removes stale mixer devices when the mixer appears stopped.
@@ -113,7 +120,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.5_amd64.deb
+sudo apt install ./forgedesk_0.4.6_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis

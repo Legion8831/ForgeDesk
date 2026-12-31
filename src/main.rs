@@ -182,14 +182,21 @@ impl App {
     }
     fn overview(&mut self, ui: &mut egui::Ui) {
         let p = design::palette(self.appearance.theme);
-        design::heading(
-            ui,
-            "Your workspace",
-            "Your devices, sound and shortcuts. All in one place.",
-            p,
-        );
-        ui.add_space(12.);
-        design::label(ui, "DEVICES", p);
+        ui.horizontal(|ui| {
+            ui.heading("Devices");
+            design::pill(
+                ui,
+                &format!(
+                    "{} / 3 connected",
+                    self.devices.apex as usize
+                        + self.devices.arctis as usize
+                        + self.naga.connected as usize
+                ),
+                self.devices.apex || self.devices.arctis || self.naga.connected,
+                p,
+            );
+        });
+        ui.add_space(10.);
         self.device_card(ui, 0, p);
         ui.separator();
         self.device_card(ui, 1, p);
@@ -199,7 +206,7 @@ impl App {
         ui.add_space(10.);
         design::full_card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                design::label(ui, "YOUR SOUND", p);
+                design::label(ui, "AUDIO MIXER", p);
                 design::pill(
                     ui,
                     if self.mixer {
@@ -211,15 +218,6 @@ impl App {
                     p,
                 );
             });
-            ui.label(
-                RichText::new("A separate space for every sound.")
-                    .size(23.)
-                    .strong(),
-            );
-            ui.label(
-                RichText::new("Game, Chat, Media and Aux. Tune the balance to suit your desk.")
-                    .color(p.muted),
-            );
             ui.add_space(8.);
             ui.columns(4, |cols| {
                 for (i, name) in ["GAME", "CHAT", "MEDIA", "AUX"].iter().enumerate() {
@@ -231,27 +229,15 @@ impl App {
                     );
                 }
             });
-            ui.small("Chosen channel levels; use Apply output and levels to send changes.");
+            ui.small("Use Apply output and levels in the mixer to send changes.");
             if design::primary(ui, "Open audio mixer", p, true).clicked() {
                 self.page = 3;
             }
         });
         ui.add_space(10.);
-        ui.columns(2, |cols| {
-            design::full_card(&mut cols[0], p, |ui| {
-                design::label(ui, "MAKE IT YOURS", p);
-                ui.label(
-                    RichText::new(design::THEMES[self.appearance.theme])
-                        .size(20.)
-                        .strong(),
-                );
-                ui.label(RichText::new("Nine themes. Choose your atmosphere.").color(p.muted));
-                if ui.button("Change appearance").clicked() {
-                    self.page = 6;
-                }
-            });
-            design::full_card(&mut cols[1], p, |ui| {
-                design::label(ui, "CURRENT WORKSPACE", p);
+        design::full_card(ui, p, |ui| {
+            design::label(ui, "PROFILE", p);
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&self.profile).size(20.).strong());
                 ui.label(
                     RichText::new(format!("{} saved profiles", self.profiles.len())).color(p.muted),
@@ -1189,12 +1175,6 @@ impl eframe::App for App {
                     response.on_hover_text(name);
                     ui.add_space(3.);
                 }
-                ui.separator();
-                let response = ui.add_sized([44., 36.], egui::Button::new("•••"));
-                if response.clicked() {
-                    self.page = 6;
-                }
-                response.on_hover_text("Appearance");
             });
         egui::SidePanel::left("navigation")
             .exact_width(204.)
@@ -1293,136 +1273,17 @@ impl eframe::App for App {
                             .size(11.)
                             .color(p.muted),
                     );
-                    ui.label(
-                        RichText::new("Your desk. Locally yours.")
-                            .size(12.)
-                            .color(p.muted),
-                    );
+                    ui.add_space(6.);
+                    if ui.button("Hide to tray").clicked() {
+                        self.hide_to_tray = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("Refresh devices").clicked() {
+                        self.naga.refresh();
+                        self.send(Job::Refresh);
+                    }
                 });
             });
-        egui::TopBottomPanel::top("toolbar")
-            .frame(
-                egui::Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(egui::Margin::symmetric(22, 10)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    design::label(ui, "PERSONAL DESK", p);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("Minimize")
-                            .on_hover_text("Minimize to dock")
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
-                        if ui.button("Quit").clicked() {
-                            self.hide_to_tray = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Hide to tray").clicked() {
-                            self.hide_to_tray = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Refresh devices").clicked() {
-                            self.naga.refresh();
-                            self.send(Job::Refresh);
-                        }
-                        design::pill(
-                            ui,
-                            &format!(
-                                "{} / 3 devices",
-                                self.devices.apex as usize
-                                    + self.devices.arctis as usize
-                                    + self.naga.connected as usize
-                            ),
-                            self.devices.apex || self.devices.arctis || self.naga.connected,
-                            p,
-                        );
-                    });
-                });
-            });
-        if ctx.available_rect().width() > 1080. && self.page != 6 {
-            egui::SidePanel::right("theme_dock")
-                .exact_width(184.)
-                .resizable(false)
-                .frame(egui::Frame::new().fill(p.sidebar).inner_margin(14))
-                .show(ctx, |ui| {
-                    ui.strong("Your atmosphere");
-                    ui.add_space(6.);
-                    ui.label(RichText::new("COLOR THEMES").size(11.).color(p.muted));
-                    for row in 0..3 {
-                        ui.horizontal(|ui| {
-                            for col in 0..3 {
-                                let index = row * 3 + col;
-                                let t = design::palette(index);
-                                let (r, response) = ui.allocate_exact_size(
-                                    egui::vec2(44., 38.),
-                                    egui::Sense::click(),
-                                );
-                                design::backdrop(ui.painter(), r, t);
-                                if self.appearance.theme == index {
-                                    ui.painter().rect_stroke(
-                                        r,
-                                        3.,
-                                        egui::Stroke::new(2_f32, p.accent),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                if response.clicked() {
-                                    self.appearance.theme = index;
-                                    self.appearance.apply(ctx);
-                                    if let Err(e) = self.appearance.save() {
-                                        self.result(Err(e));
-                                    }
-                                }
-                                response.on_hover_text(design::THEMES[index]);
-                            }
-                        });
-                    }
-                    ui.add_space(6.);
-                    ui.label(design::THEMES[self.appearance.theme]);
-                    if ui.button("All appearance settings").clicked() {
-                        self.page = 6;
-                    }
-                    ui.add_space(20.);
-                    ui.separator();
-                    ui.strong("Desk status");
-                    ui.label(
-                        RichText::new(if self.devices.apex {
-                            "Apex 5 connected"
-                        } else {
-                            "Apex 5 offline"
-                        })
-                        .color(p.muted),
-                    );
-                    ui.label(
-                        RichText::new(if self.devices.arctis {
-                            "Arctis 7X connected"
-                        } else {
-                            "Arctis 7X offline"
-                        })
-                        .color(p.muted),
-                    );
-                    ui.label(
-                        RichText::new(if self.naga.connected {
-                            "Naga V2 connected"
-                        } else {
-                            "Naga V2 offline"
-                        })
-                        .color(p.muted),
-                    );
-                    ui.label(
-                        RichText::new(if self.mixer {
-                            "Audio mixer running"
-                        } else {
-                            "Audio mixer stopped"
-                        })
-                        .color(p.muted),
-                    );
-                });
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
