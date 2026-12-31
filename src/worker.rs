@@ -207,6 +207,7 @@ impl Worker {
                                     rules = s.routes.clone();
                                     refresh_routes = true;
                                     set_volumes(&s)?;
+                                    audio::apply_output(&s.output)?;
                                     Ok("Mixer started. Route apps below or select ForgeDesk channels in each app.".into())
                                 }
                                 Job::StopAudio => {
@@ -221,8 +222,13 @@ impl Worker {
                                     Ok("New audio streams will use Game. Previous default will be restored on stop.".into())
                                 }
                                 Job::Volumes(s) => {
+                                    refresh_routes = true;
+                                    if !engine.active {
+                                        anyhow::bail!("Start the mixer first");
+                                    }
                                     set_volumes(&s)?;
-                                    Ok("Mixer levels applied.".into())
+                                    audio::apply_output(&s.output)?;
+                                    Ok("Mixer output and levels applied.".into())
                                 }
                                 Job::Route(id, ch) => {
                                     audio::route(id, &ch)?;

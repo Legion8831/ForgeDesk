@@ -1,9 +1,22 @@
-# ForgeDesk 0.4.4 (alpha)
+# ForgeDesk 0.4.5 (alpha)
 
 A native Rust desktop app for the **SteelSeries Apex 5** keyboard and
 **original Arctis 7X** wireless headset, plus the Razer Naga V2 HyperSpeed mouse, targeting **Pop!_OS 24.04 / COSMIC**.
 No account, cloud service, recording, telemetry, or Moments component.
 Independent software, not endorsed by SteelSeries.
+
+## What changed in 0.4.5
+
+Choose headphones or HDMI speakers and click **Apply output and levels**.
+This switches the running EQ output and checks where it landed. The live
+output label shows the actual device. Each slider shows its stream count.
+
+If a game plays directly through HDMI or another device, its sound bypasses
+the mixer even when Game is the default. Click **Remember → Game** beside
+the warning. For an already routed game, select Game under App routing,
+check **Remember app route**, and click **Route here**. New Wine rules
+match the game name and launcher binary together. Existing binary rules
+remain as fallbacks. Use **Remember Discord → Chat** for Discord.
 
 ## What changed in 0.4.4
 
@@ -25,7 +38,7 @@ start the mixer and use **Use Game as default**. Check that the game shows
 to route the Linux `Discord` process, including **WEBRTC VoiceEngine**.
 This affects all playback from that binary. Other clients can use **Remember
 app route** and **Route here**. A new route for a remembered app replaces
-its rule. Leave balance centered and click **Apply mixer levels** after
+its rule. Leave balance centered and click **Apply output and levels** after
 adjusting Game and Chat. Save your profile to include these rules.
 
 ## What changed in 0.4.2
@@ -100,7 +113,7 @@ missed-frame scheduling.
 From the folder containing the downloaded Debian package:
 
 ```sh
-sudo apt install ./forgedesk_0.4.4_amd64.deb
+sudo apt install ./forgedesk_0.4.5_amd64.deb
 ```
 
 Reconnect the keyboard and headset dongle after installation. Put the Arctis
@@ -142,7 +155,7 @@ build from source using the instructions below instead of forcing installation.
 4. **Audio mixer:** choose your actual headphones, set EQ, and Start mixer.
    Play sound in an app, Refresh streams, and route it to Game, Chat, Media
    or Aux. You can instead choose the corresponding ForgeDesk output inside
-   each game or application. Apply mixer levels after changing sliders.
+   each game or application. Apply output and levels after changing sliders.
 5. **Microphone:** select your physical microphone and playback reference on
    the Headset page. Enable noise suppression, then choose
    **ForgeDesk-Microphone** as the input in Discord or your game. For acoustic
@@ -172,7 +185,7 @@ Use onboard lighting returns RGB control to the keyboard.
 | Sidetone / sleep | Device commands, with explicit save buttons |
 | EQ | Software 10-band stereo PipeWire filter, shared by all mixer channels |
 | Game/chat mix | Four virtual outputs, individual volume and a software balance slider |
-| App routing | Move live streams; optional exact-process-name rules saved in profiles |
+| App routing | Move live streams; optional process and Wine game rules saved in profiles |
 | Microphone | Volume/mute and optional WebRTC noise suppression/echo cancellation |
 | Profiles | Local named JSON files; explicit load/apply |
 

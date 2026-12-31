@@ -103,7 +103,18 @@ impl Session {
         Ok(())
     }
     pub fn jobs(&self) -> Vec<Job> {
-        self.jobs.values().cloned().collect()
+        // Older sessions can have a different output in the last Apply job.
+        let mut jobs: Vec<_> = self.jobs.values().cloned().collect();
+        if let Some(Job::Volumes(applied)) = self.jobs.get("06-volumes") {
+            for job in &mut jobs {
+                if let Job::StartAudio(start) = job {
+                    if !applied.output.is_empty() {
+                        start.output.clone_from(&applied.output);
+                    }
+                }
+            }
+        }
+        jobs
     }
 }
 fn autostart_path() -> PathBuf {
@@ -122,7 +133,10 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/forgedesk"));
         let exec_str = exe.to_string_lossy();
         let exec_line = if exec_str.chars().any(|c| c.is_whitespace() || c == '"') {
-            format!("\"{}\"", exec_str.replace('\\', "\\\\").replace('"', "\\\""))
+            format!(
+                "\"{}\"",
+                exec_str.replace('\\', "\\\\").replace('"', "\\\"")
+            )
         } else {
             exec_str.into_owned()
         };
@@ -140,6 +154,22 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replay_starts_on_last_applied_output() {
+        let mut session = Session::default();
+        let mut settings = Settings {
+            output: "headset".into(),
+            ..Default::default()
+        };
+        session
+            .record(&Job::StartAudio(settings.clone()), &settings)
+            .unwrap();
+        settings.output = "hdmi".into();
+        session
+            .record(&Job::Volumes(settings.clone()), &settings)
+            .unwrap();
+        assert!(matches!(&session.jobs()[0], Job::StartAudio(s) if s.output=="hdmi"));
+    }
     #[test]
     fn restore_order_and_stop_categories() {
         assert!(

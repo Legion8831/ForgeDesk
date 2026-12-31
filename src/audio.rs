@@ -31,6 +31,8 @@ pub struct Snapshot {
     pub sinks: Vec<Endpoint>,
     pub sources: Vec<Endpoint>,
     pub streams: Vec<Stream>,
+    #[serde(default)]
+    pub mixer_output: Option<String>,
 }
 pub fn run(program: &str, args: &[&str]) -> Result<String> {
     let mut c = Command::new(program)
@@ -132,22 +134,75 @@ fn playback(v: &Value, sinks: &[Value]) -> Option<Stream> {
     })
 }
 impl Stream {
-    pub fn needed_route<'a>(&self, rules: &'a [(String, String)]) -> Option<&'a str> {
-        let (_, channel) = rules
-            .iter()
-            .find(|(b, _)| !b.is_empty() && *b == self.binary)?;
-        (self.sink.strip_prefix("forgedesk.") != Some(channel.as_str())).then_some(channel)
+    pub fn route_key(&self) -> String {
+        if matches!(
+            self.binary.as_str(),
+            "wine-preloader" | "wine64-preloader" | "wine" | "wine64"
+        ) {
+            format!("{} / {}", self.binary, self.name)
+        } else {
+            self.binary.clone()
+        }
     }
+    pub fn channel(&self) -> Option<&str> {
+        self.sink
+            .strip_prefix("forgedesk.")
+            .filter(|ch| CHANNELS.contains(ch))
+    }
+    pub fn rule<'a>(&self, rules: &'a [(String, String)]) -> Option<&'a str> {
+        let key = self.route_key();
+        if key.is_empty() {
+            return None;
+        }
+        rules
+            .iter()
+            .find(|(b, _)| *b == key)
+            .or_else(|| rules.iter().find(|(b, _)| *b == self.binary))
+            .map(|(_, c)| c.as_str())
+    }
+    pub fn needed_route<'a>(&self, rules: &'a [(String, String)]) -> Option<&'a str> {
+        self.rule(rules).filter(|c| self.channel() != Some(*c))
+    }
+}
+fn eq_input(inputs: &[Value]) -> Option<&Value> {
+    inputs
+        .iter()
+        .find(|v| v["properties"]["node.name"] == "forgedesk.eq.output")
+}
+pub fn apply_output(output: &str) -> Result<()> {
+    let sinks = list("sinks")?;
+    let target = sinks
+        .iter()
+        .find(|s| s["name"] == output && !output.starts_with("forgedesk."))
+        .and_then(|s| s["index"].as_u64())
+        .context("Select a connected playback device")?;
+    for attempt in 0..12 {
+        let inputs = list("sink-inputs")?;
+        let eq =
+            eq_input(&inputs).context("Mixer EQ output missing. Stop and restart the mixer.")?;
+        if eq["sink"].as_u64() == Some(target) {
+            return Ok(());
+        }
+        if attempt == 0 {
+            let id = eq["index"].as_u64().context("Missing EQ stream ID")?;
+            pactl(&["move-sink-input", &id.to_string(), output])?;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    bail!("Could not verify mixer output on {output}")
 }
 pub fn snapshot() -> Result<Snapshot> {
     let sinks = list("sinks")?;
+    let inputs = list("sink-inputs")?;
+    let mixer_output = eq_input(&inputs)
+        .and_then(|eq| sinks.iter().find(|s| s["index"] == eq["sink"]))
+        .and_then(|s| s["name"].as_str())
+        .map(str::to_owned);
     Ok(Snapshot {
         sinks: parse_endpoints(&sinks),
         sources: endpoints("sources")?,
-        streams: list("sink-inputs")?
-            .iter()
-            .filter_map(|v| playback(v, &sinks))
-            .collect(),
+        mixer_output,
+        streams: inputs.iter().filter_map(|v| playback(v, &sinks)).collect(),
     })
 }
 pub fn route(index: u64, channel: &str) -> Result<()> {
@@ -491,6 +546,21 @@ mod tests {
         let mut engine = Engine::default();
         engine.start("fd_test_output", [0.; 10])?;
         assert_eq!(owned_modules()?.len(), 8);
+        let hdmi = pactl(&["load-module", "module-null-sink", "sink_name=fd_test_hdmi"])?;
+        apply_output("fd_test_hdmi")?;
+        assert_eq!(snapshot()?.mixer_output.as_deref(), Some("fd_test_hdmi"));
+        let levels = crate::settings::Settings {
+            volumes: [50, 100, 80, 80],
+            ..Default::default()
+        };
+        crate::worker::set_volumes(&levels)?;
+        assert!(Command::new("python3")
+            .arg("scripts/check-levels.py")
+            .status()?
+            .success());
+        assert!(apply_output("forgedesk.game").is_err());
+        apply_output("fd_test_output")?;
+        pactl(&["unload-module", &hdmi])?;
         engine.default_game()?;
         engine.stop()?;
         assert!(owned_modules()?.is_empty());
@@ -504,6 +574,25 @@ mod tests {
         cleanup_leftovers()?;
         assert_eq!(list("sinks")?.len(), 1);
         Ok(())
+    }
+    #[test]
+    fn wine_routes_are_per_game() {
+        let mut game = Stream {
+            binary: "wine64-preloader".into(),
+            name: "Defilade".into(),
+            sink: "hdmi".into(),
+            ..Default::default()
+        };
+        let mut rules = vec![(game.route_key(), "game".into())];
+        assert_eq!(game.needed_route(&rules), Some("game"));
+        game.sink = "forgedesk.game".into();
+        assert_eq!(game.needed_route(&rules), None);
+        game.name = "Other".into();
+        assert_eq!(game.rule(&rules), None);
+        rules.push((game.binary.clone(), "media".into()));
+        assert_eq!(game.rule(&rules), Some("media"));
+        game.name = "Defilade".into();
+        assert_eq!(game.rule(&rules), Some("game"));
     }
     #[test]
     fn short_modules_only_select_our_exact_devices() {

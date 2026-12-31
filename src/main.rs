@@ -231,7 +231,7 @@ impl App {
                     );
                 }
             });
-            ui.small("Chosen channel levels; use Apply mixer levels to send changes.");
+            ui.small("Chosen channel levels; use Apply output and levels to send changes.");
             if design::primary(ui, "Open audio mixer", p, true).clicked() {
                 self.page = 3;
             }
@@ -647,6 +647,52 @@ impl App {
                 if self.mixer { "RUNNING" } else { "STOPPED" },
             );
         });
+        if self.mixer {
+            let live = self.audio.mixer_output.as_deref();
+            let label = self
+                .audio
+                .sinks
+                .iter()
+                .find(|e| Some(e.name.as_str()) == live)
+                .map(|e| e.label.as_str())
+                .unwrap_or("Disconnected");
+            ui.label(format!("Live mixer output → {label}"));
+            if live != Some(self.settings.output.as_str()) {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Selected output differs. Click Apply output and levels to switch.",
+                );
+            }
+            for stream in self.audio.streams.clone() {
+                if stream.channel().is_some() {
+                    continue;
+                }
+                let destination = self
+                    .audio
+                    .sinks
+                    .iter()
+                    .find(|e| e.name == stream.sink)
+                    .map(|e| e.label.as_str())
+                    .unwrap_or(&stream.sink)
+                    .to_owned();
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        format!("{} bypasses the sliders → {destination}", stream.name),
+                    );
+                    if !stream.binary.is_empty() && stream.rule(&self.settings.routes).is_none() {
+                        if ui.button("Remember → Game").clicked() {
+                            self.settings
+                                .routes
+                                .push((stream.route_key(), "game".into()));
+                            self.send(Job::Rules(self.settings.routes.clone()));
+                        }
+                    } else if stream.binary.is_empty() && ui.button("Move to Game").clicked() {
+                        self.send(Job::Route(stream.index, "game".into()));
+                    }
+                });
+            }
+        }
         let p = design::palette(self.appearance.theme);
         ui.add_space(6.);
         ui.columns(4, |columns| {
@@ -670,6 +716,13 @@ impl App {
                             );
                         });
                         ui.small("PERCENT");
+                        let count = self
+                            .audio
+                            .streams
+                            .iter()
+                            .filter(|s| s.channel() == Some(*ch))
+                            .count();
+                        ui.small(format!("{count} streams"));
                     });
                 });
             }
@@ -680,7 +733,7 @@ impl App {
                 .text("Balance: -1 Game / 0 Both / +1 Chat"),
         );
         if ui
-            .add_enabled(self.mixer, egui::Button::new("Apply mixer levels"))
+            .add_enabled(self.mixer, egui::Button::new("Apply output and levels"))
             .clicked()
         {
             self.send(Job::Volumes(self.settings.clone()));
@@ -728,20 +781,18 @@ if ui.button("Voice clarity").clicked(){self.settings.eq=[-3.,-2.,-1.,0.,1.,2.,3
                 };
                 ui.label(format!("→ {destination}"))
                     .on_hover_text(&stream.sink);
-                let remembered = self
-                    .settings
-                    .routes
-                    .iter()
-                    .any(|(b, _)| !b.is_empty() && *b == stream.binary);
+                let remembered = stream.rule(&self.settings.routes).is_some();
                 if ui
                     .add_enabled(self.mixer, egui::Button::new("Route here"))
                     .clicked()
                 {
                     if (self.remember_routes || remembered) && !stream.binary.is_empty() {
-                        self.settings.routes.retain(|(b, _)| *b != stream.binary);
                         self.settings
                             .routes
-                            .push((stream.binary.clone(), self.route_channel.clone()));
+                            .retain(|(b, _)| *b != stream.route_key());
+                        self.settings
+                            .routes
+                            .push((stream.route_key(), self.route_channel.clone()));
                         self.send(Job::Rules(self.settings.routes.clone()));
                     } else {
                         self.send(Job::Route(stream.index, self.route_channel.clone()));

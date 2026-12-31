@@ -30,3 +30,9 @@ Use pactl list short modules for IDs. Pop!_OS pactl JSON omits them.
 Run dbus-run-session -- sh scripts/test-mixer.sh for the isolated cleanup
 test with WirePlumber 0.5 policy only. X quits. Hide to tray keeps workers
 alive. Stop & restore must cancel pending audio replay and clear saved jobs.
+
+Apply output and levels moves forgedesk.eq.output and verifies its actual
+sink. A game pinned to HDMI can bypass the default Game sink. Check both
+legs with --diagnose (mixer_output and streams). Keep Wine rules scoped to
+the game name plus binary. The private test also checks synthetic Game and
+Chat peaks at a second output via pacat and parec.
